@@ -135,7 +135,7 @@ flowchart LR
 
 | Requirement | Value / note |
 |---|---|
-| Home Assistant (for `enforce`) | **the 2026.7–2026.12 lines** (`SUPPORTED_HA_AUTH_FEATURES`; latest validated release 2026.11.1) |
+| Home Assistant (for `enforce`) | **the 2026.7–2026.12 lines** (`SUPPORTED_HA_AUTH_FEATURES`; latest validated release 2026.12.0) |
 | Home Assistant (for `off`/`monitor`) | any version — `monitor` is read-only and never writes |
 | HACS | installed (Tessera is in the HACS default store) |
 | Access | **administrator** (panel, options and services are admin-only) |
@@ -358,7 +358,7 @@ The most important section. Please read before production use.
 > Tessera writes through **private/undocumented HA auth APIs**. A runtime guard
 > (`SUPPORTED_HA_AUTH_FEATURES`) permits the write path on the validated HA **feature lines**
 > (currently **2026.7**, **2026.8**, **2026.9**, **2026.10**, **2026.11** and **2026.12**, i.e. any patch inside those lines;
-> latest validated release **2026.11.1**). HA ships breaking auth-store changes only in the monthly
+> latest validated release **2026.12.0**). HA ships breaking auth-store changes only in the monthly
 > line, so patch updates keep working and only an **unvalidated monthly release** pauses
 > `enforce`.
 

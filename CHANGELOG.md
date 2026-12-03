@@ -7,7 +7,7 @@ Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
-## [0.9.6] — 2026-11-26
+## [0.9.6] — 2026-12-03
 
 ### Hinzugefügt
 - **HA 2026.12 als validierte Auth-Linie.** Der Versions-Guard akzeptiert jetzt die Linien
@@ -17,8 +17,12 @@ Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
   `_data_to_save()` erhält einen dreizeiligen Prolog zum Abbrechen des Timers. Die Serialisierung
   sowie `_groups`, `self._store` und `async_get_groups` bleiben unverändert.
 - Die Contract-Matrix fährt zusätzlich `2026.12.0b0`. Damit kann der Nightly-Check für die
-  installierte HA-Linie wieder grün werden. Der Release-Pin bleibt bis zum stabilen
-  HA-Release auf `2026.11.1`.
+  installierte HA-Linie wieder grün werden.
+- **Gegen das stabile Release `2026.12.0` bestätigt** (2026-12-03): `auth_store.py`,
+  `auth/models.py`, `auth/__init__.py`, alle neun Dateien in `auth/permissions/` und
+  `helpers/device_registry.py` sind zwischen `2026.12.0b0` und `2026.12.0` byte-identisch.
+  `SUPPORTED_HA_AUTH_VERSION` steht jetzt auf **`2026.12.0`**, die Contract-Matrix fährt
+  `2026.12.0` statt der Beta. Die Linie `2026.11` bleibt validiert.
 
 ## [0.9.5] — 2026-11-15
 

@@ -15,7 +15,7 @@ Schutzschichten.
 
 1. **Code-Guard auf die validierten HA-Feature-Linien.** Der Auth-Schreibpfad prüft im Code gegen die
    Menge validierter HA-**Feature-Linien** `YEAR.MONTH` (derzeit **`2026.7`**, **`2026.8`**,
-   **`2026.9`**, **`2026.10`**, **`2026.11`** und **`2026.12`**, `SUPPORTED_HA_AUTH_FEATURES`; zuletzt validiertes Release `2026.11.1`). Jedes
+   **`2026.9`**, **`2026.10`**, **`2026.11`** und **`2026.12`**, `SUPPORTED_HA_AUTH_FEATURES`; zuletzt validiertes Release `2026.12.0`). Jedes
    Patch innerhalb einer validierten Linie passiert; auf einem **nicht validierten Monats-Release** wird der
    Enforce-/Schreibpfad **fail-closed blockiert** (`compute_enforce_plan` liefert einen
    `blocked`-Plan) — **kein** nativer Write; wirksam bleibt der read-only `monitor`-Zustand. HA liefert
@@ -147,10 +147,10 @@ nachvollziehbarer Diff gegen den zuvor validierten Tag.
 | `2026.9` | 2026.8.1 | `auth_store.py` + `models.py` byte-identisch. `permissions/entities.py` geändert (Area-Sub-Policy löst jetzt die *effektive* Area eines Geräts auf, `dr.async_get_effective_area_id`, für Child-Device-Vererbung) — **für Tessera nicht erreichbar**: der Compiler emittiert ausschließlich `entity_ids`-Leaves (hart geprüft in `_assert_allow_only_policy`) | 2026-10-25 (v0.9.4) |
 | `2026.10` | 2026.9.4 | `auth_store.py` byte-identisch; `models.Group` unverändert (`models.py` bekam nur PKCE-Felder am `AuthFlowContext` = Login-Flow, nicht das Gruppenmodell). `permissions/` tauschte `voluptuous` gegen `probatio` (HA ruft `install_as_voluptuous()` beim Import) — Schema-**Bibliothek** bei identischer Policy-Shape; HAs echtes `PolicyPermissions` gewährt weiterhin genau Tesseras allow-only-Policy | 2026-10-25 (v0.9.4) |
 | `2026.11` | 2026.10.4 | Gegen das Release **2026.11.1** wiederholt: `auth_store.py`, `models.py` und alle 9 Dateien in `permissions/` **byte-identisch**. `auth/__init__.py` geändert (Login-Flow, paralleles Provider-Init, `DuplicateCredentialsError`) — die drei von Tessera aufgerufenen `AuthManager`-Methoden `async_get_users`/`async_get_user`/`async_update_user` sind **unverändert**. Device-Registry stark umgebaut (`DeviceInfo` als Dataclass), die vom Resolver gelesenen Formen bleiben (Registry-Contract grün). Contract-Tests 17/17 + `mypy --strict` grün gegen 2026.11.1. Auslöser: Issue #71 | 2026-11-15 (v0.9.5) |
-| `2026.12` | 2026.11.1 → 2026.12.0b0 | `models.py` und alle 9 Dateien in `permissions/` byte-identisch. Sechs Hunks in `auth_store.py` betreffen das Tracking für Long-Lived-Tokens mit verzögertem Speichern und Flush beim Stop. `_data_to_save()` bricht im neuen dreizeiligen Prolog den Timer ab. Serialisierung, `_groups`, `self._store` und `async_get_groups` bleiben unverändert. | 2026-11-26 (v0.9.6) |
+| `2026.12` | 2026.11.1 → 2026.12.0b0 → **2026.12.0** | `models.py` und alle 9 Dateien in `permissions/` byte-identisch. Sechs Hunks in `auth_store.py` betreffen das Tracking für Long-Lived-Tokens mit verzögertem Speichern und Flush beim Stop. `_data_to_save()` bricht im neuen dreizeiligen Prolog den Timer ab. Serialisierung, `_groups`, `self._store` und `async_get_groups` bleiben unverändert. Gegen das Release **2026.12.0** wiederholt: `auth_store.py`, `models.py`, `auth/__init__.py`, alle 9 Dateien in `permissions/` und `helpers/device_registry.py` sind zwischen `2026.12.0b0` und `2026.12.0` **byte-identisch** (gleiche Blob-Hashes); Pin auf `2026.12.0`. | 2026-11-26 (Beta), 2026-12-03 (Release, v0.9.6) |
 
 Belegt durch `tests/test_ha_auth_contract.py` gegen das jeweils installierte HA — der CI-Matrix-Job
-`HA auth contract` fährt jede dieser Linien (`2026.7.1`, `2026.8.1`, `2026.9.4`, `2026.10.4`, `2026.11.1`, `2026.12.0b0`).
+`HA auth contract` fährt jede dieser Linien (`2026.7.1`, `2026.8.1`, `2026.9.4`, `2026.10.4`, `2026.11.1`, `2026.12.0`).
 
 > **Child-Devices (HA 2026.9+):** Ein Child-Device ohne eigene Area erbt die Area des
 > Eltern-Geräts. `resolver._device_area_by_id()` löst diese **effektive** Area auf — dieselbe Regel
