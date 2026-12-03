@@ -41,7 +41,7 @@ def test_version_guard_is_pinned_to_the_supported_feature_line() -> None:
         f"{SUPPORTED_HA_AUTH_FEATURE}.0",
         f"{SUPPORTED_HA_AUTH_FEATURE}.99",
         "2026.12.0b0",
-        "2026.12.0",
+        "2026.11.1",
     ],
 )
 def test_version_guard_tolerates_any_patch_in_the_feature_line(version: str) -> None:

@@ -24,7 +24,7 @@ from .schema import TesseraConfigData
 # (YEAR.MONTH.PATCH) are bugfix-only and do not migrate the auth store. Tessera
 # therefore validates a feature line and tolerates any patch inside it, so a
 # routine HA patch bump does not needlessly drop the enforce path to monitor.
-SUPPORTED_HA_AUTH_VERSION = "2026.11.1"
+SUPPORTED_HA_AUTH_VERSION = "2026.12.0"
 SUPPORTED_HA_AUTH_FEATURE = ".".join(SUPPORTED_HA_AUTH_VERSION.split(".")[:2])
 
 # Every feature line validated against these adapters, not just the newest one.
@@ -65,10 +65,12 @@ SUPPORTED_HA_AUTH_FEATURE = ".".join(SUPPORTED_HA_AUTH_VERSION.split(".")[:2])
 #   and shutdown flush. _data_to_save() gained only a three-line timer
 #   cancellation prologue; serialization, _groups, self._store and
 #   async_get_groups are unchanged.
-#   List 2026.12 explicitly after validation against the beta. The version
-#   pin follows when the 2026.12.0 release tag is available.
+#   Repeated against the 2026.12.0 release tag (verified 2026-12-03):
+#   auth_store.py, models.py, auth/__init__.py, all of permissions/ and
+#   helpers/device_registry.py are byte-identical between 2026.12.0b0 and
+#   2026.12.0, so the beta validation carries over and the pin moves here.
 SUPPORTED_HA_AUTH_FEATURES = frozenset(
-    {"2026.7", "2026.8", "2026.9", "2026.10", SUPPORTED_HA_AUTH_FEATURE, "2026.12"}
+    {"2026.7", "2026.8", "2026.9", "2026.10", "2026.11", SUPPORTED_HA_AUTH_FEATURE}
 )
 TESSERA_GROUP_PREFIX = "tessera:"
 GROUP_ID_ADMIN = "system-admin"

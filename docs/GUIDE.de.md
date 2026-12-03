@@ -137,7 +137,7 @@ flowchart LR
 
 | Voraussetzung | Wert / Hinweis |
 |---|---|
-| Home Assistant (für `enforce`) | **die Linien 2026.7–2026.12** (`SUPPORTED_HA_AUTH_FEATURES`; zuletzt validiertes Release 2026.11.1) |
+| Home Assistant (für `enforce`) | **die Linien 2026.7–2026.12** (`SUPPORTED_HA_AUTH_FEATURES`; zuletzt validiertes Release 2026.12.0) |
 | Home Assistant (für `off`/`monitor`) | jede Version — `monitor` ist read-only und schreibt nie |
 | HACS | installiert (Tessera ist im HACS-Default-Store) |
 | Zugriff | **Administrator** (Panel, Optionen und Services sind admin-only) |
@@ -363,7 +363,7 @@ Der wichtigste Abschnitt. Bitte vor dem Produktivbetrieb lesen.
 > Tessera schreibt über **private/undokumentierte HA-Auth-APIs**. Ein Laufzeit-Guard
 > (`SUPPORTED_HA_AUTH_FEATURES`) erlaubt den Schreibpfad auf den validierten HA-**Feature-Linien**
 > (aktuell **2026.7**, **2026.8**, **2026.9**, **2026.10**, **2026.11** und **2026.12**, d. h. jedes Patch innerhalb dieser
-> Linien; zuletzt validiertes Release **2026.11.1**). HA liefert Auth-Store-Breaking-Changes nur in der
+> Linien; zuletzt validiertes Release **2026.12.0**). HA liefert Auth-Store-Breaking-Changes nur in der
 > Monats-Linie aus, daher
 > funktionieren Patch-Updates weiter, und nur ein **nicht validiertes Monats-Release** pausiert
 > `enforce`.
