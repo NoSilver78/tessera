@@ -357,6 +357,13 @@ sehen und bedienen können. `tessera.preflight` sollte weiterhin `mode: enforce`
 
 Der wichtigste Abschnitt. Bitte vor dem Produktivbetrieb lesen.
 
+Tessera bündelt Registry- und Nutzeränderungen für etwa 2 Sekunden (Debounce) und kompiliert dann
+automatisch neu. Blockiert ein Linter-Konflikt oder ein D9-Veto den Plan, bleibt `enforce` mit den
+zuletzt angewandten Berechtigungen aktiv und unter Reparaturen erscheint
+**„Tessera could not recompile — enforce stays active“**. Die nächste Registry- oder
+Nutzeränderung löst einen neuen Versuch aus, und Grants können bis zur Aufhebung der Blockade
+hinter dem aktuellen Registry-Stand zurückbleiben.
+
 ### Der Versions-Guard und HA-Updates
 
 > [!IMPORTANT]
@@ -525,7 +532,8 @@ Prüfe der Reihe nach:
 1. Ist der Nutzer **Admin/Owner**? Dann greift der **Bypass** — er wird nie eingeschränkt.
 2. Ist der Modus wirklich `enforce`? (`tessera.preflight` → `mode`).
 3. Hat der Nutzer eine **Mitgliedschaft**? (ohne Rolle: Default = allow-nothing).
-4. Nach Modelländerungen ggf. `tessera.recompile` ausführen.
+4. Registry- und Nutzer-Änderungen kompilieren selbst neu (entprellt, etwa 2 s). Nach
+   Modelländerungen außerhalb von Panel/Options-Flow `tessera.recompile` ausführen.
 
 ### Änderungen wirken nicht
 

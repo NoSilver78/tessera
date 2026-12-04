@@ -209,6 +209,10 @@
     }
   },
   "issues": {
+    "enforce_block_pending": {
+      "title": "Tessera could not recompile — enforce stays active",
+      "description": "Tessera could not re-apply entry {entry_id} and kept the last applied enforce state. Permissions stay as last applied until the block clears; a later change retries. Reason: {reason}."
+    },
     "enforce_fail_safe": {
       "title": "Tessera fell back to monitor mode",
       "description": "Tessera refused or stopped enforce mode for entry {entry_id} and persisted monitor mode. Reason: {reason}."
