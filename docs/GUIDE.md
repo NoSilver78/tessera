@@ -352,6 +352,12 @@ Sign in with the **non-admin test account**: it should only see/operate the perm
 
 The most important section. Please read before production use.
 
+Tessera batches registry and user changes for about 2 seconds (debounce) before recompiling
+automatically. If a linter conflict or D9 veto blocks the plan, `enforce` stays active with the
+last applied permissions and Repairs shows **“Tessera could not recompile — enforce stays active”**.
+The next registry or user change triggers a retry, and grants can lag behind the current registry
+state until the block is resolved.
+
 ### The version guard and HA updates
 
 > [!IMPORTANT]

@@ -129,6 +129,7 @@ PANEL_WEBCOMPONENT = "tessera-matrix-panel"
 PANEL_STATIC_URL = "/tessera_static/tessera-panel.js"
 PANEL_STATIC_DIR = Path(__file__).parent / "static"
 REPAIR_ENFORCE_FAIL_SAFE = "enforce_fail_safe"
+REPAIR_ENFORCE_BLOCK_PENDING = "enforce_block_pending"
 REPAIR_RESTORE_FAIL_SAFE = "restore_fail_safe"
 
 
@@ -1067,7 +1068,7 @@ async def _apply_enforce_mode(
         await _record_repair_issue(
             hass,
             entry_id,
-            REPAIR_ENFORCE_FAIL_SAFE,
+            REPAIR_ENFORCE_BLOCK_PENDING,
             reason=f"auto_recompile_blocked:{plan['block_reason']}",
         )
         return
@@ -1126,6 +1127,7 @@ async def _apply_enforce_mode(
         await store.async_clear_apply_in_progress()
         entry_data["mode"] = MODE_ENFORCE
         _clear_repair_issue(hass, entry_id, REPAIR_ENFORCE_FAIL_SAFE)
+        _clear_repair_issue(hass, entry_id, REPAIR_ENFORCE_BLOCK_PENDING)
         _clear_repair_issue(hass, entry_id, REPAIR_RESTORE_FAIL_SAFE)
         return
 

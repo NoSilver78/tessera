@@ -32,6 +32,7 @@ from custom_components.tessera.store import TesseraStore
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
@@ -197,6 +198,18 @@ async def test_a_blocked_auto_recompile_keeps_enforce_and_retries(
     assert (await entry_data["store"].async_load_config())["mode"] == "enforce"
     assert _group_ids(enforced["kid"]) == ["tessera:kid"]  # last state kept
 
+    issue_registry = ir.async_get(hass)
+    assert [
+        (issue.translation_key, issue.translation_placeholders)
+        for (domain, _), issue in issue_registry.issues.items()
+        if domain == DOMAIN
+    ] == [
+        (
+            tessera_init.REPAIR_ENFORCE_BLOCK_PENDING,
+            {"entry_id": ENTRY_ID, "reason": "auto_recompile_blocked:linter"},
+        )
+    ]
+
     monkeypatch.setattr(tessera_init, "compute_enforce_plan", real_compute)
     enforced["entities"].async_update_entity(enforced["lock"], area_id=enforced["hall"])
     guest = await hass.auth.async_create_user("guest", group_ids=["system-users"])
@@ -205,6 +218,12 @@ async def test_a_blocked_auto_recompile_keeps_enforce_and_retries(
 
     assert _policy_entity_ids(hass, "tessera:kid") == {enforced["lamp"]}
     assert _group_ids(guest) == ["tessera:__default__"]
+    assert (
+        issue_registry.async_get_issue(
+            DOMAIN, f"{ENTRY_ID}_{tessera_init.REPAIR_ENFORCE_BLOCK_PENDING}"
+        )
+        is None
+    )
 
 
 async def test_unload_waits_for_a_running_auto_recompile(
