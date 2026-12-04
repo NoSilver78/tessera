@@ -52,6 +52,23 @@ Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
   - **Mittel: Unload gegen laufenden Recompile.** Das Entladen läuft jetzt unter `mutation_lock`.
     Ein Recompile mitten im Apply kann Nutzer nicht mehr nach dem Restore erneut binden.
 
+## [0.9.6] — 2026-12-03
+
+### Hinzugefügt
+- **HA 2026.12 als validierte Auth-Linie.** Der Versions-Guard akzeptiert jetzt die Linien
+  **2026.7 bis 2026.12**. Der Quelldiff von `2026.11.1` zu `2026.12.0b0` bestätigt, dass
+  `auth/models.py` und alle neun Dateien in `auth/permissions/` byte-identisch sind. Die sechs
+  Hunks in `auth/auth_store.py` betreffen das Nutzungstracking für Long-Lived-Tokens.
+  `_data_to_save()` erhält einen dreizeiligen Prolog zum Abbrechen des Timers. Die Serialisierung
+  sowie `_groups`, `self._store` und `async_get_groups` bleiben unverändert.
+- Die Contract-Matrix fährt zusätzlich `2026.12.0b0`. Damit kann der Nightly-Check für die
+  installierte HA-Linie wieder grün werden.
+- **Gegen das stabile Release `2026.12.0` bestätigt** (2026-12-03): `auth_store.py`,
+  `auth/models.py`, `auth/__init__.py`, alle neun Dateien in `auth/permissions/` und
+  `helpers/device_registry.py` sind zwischen `2026.12.0b0` und `2026.12.0` byte-identisch.
+  `SUPPORTED_HA_AUTH_VERSION` steht jetzt auf **`2026.12.0`**, die Contract-Matrix fährt
+  `2026.12.0` statt der Beta. Die Linie `2026.11` bleibt validiert.
+
 ## [0.9.5] — 2026-11-15
 
 ### Hinzugefügt
