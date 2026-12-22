@@ -25,7 +25,11 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install tools
-        run: pip install ruff black mypy pytest pytest-asyncio pytest-homeassistant-custom-component
+        # habluetooth<10: 10.x dropped habluetooth.util.recover_adapter, which
+        # pytest-homeassistant-custom-component (0.13.375) still patches in a
+        # fixture, so every test errors during setup. Drop the pin once the
+        # plugin has caught up.
+        run: pip install ruff black mypy pytest pytest-asyncio pytest-homeassistant-custom-component "habluetooth<10"
       - name: ruff (lint)
         run: ruff check .
       - name: black (format check)
