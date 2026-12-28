@@ -116,24 +116,31 @@ def test_installed_permissions_accept_tesseras_allow_only_policy_shape() -> None
 
 
 @pytest.fixture
-def hass_config_dir(tmp_path: Path) -> str:
-    """Keep the real auth storage inside the test directory."""
-    return str(tmp_path)
+async def isolated_hass(tmp_path: Path):
+    """Provide a bare Home Assistant with real storage in the test directory.
 
+    The contract job installs each HA line without the pytest plugin, so this
+    must not use the plugin's ``hass`` fixture.
+    """
+    from homeassistant.auth import auth_manager_from_config
+    from homeassistant.config_entries import ConfigEntries
+    from homeassistant.core import HomeAssistant, async_get_hass_or_none
+    from homeassistant.helpers import device_registry, entity_registry
 
-@pytest.fixture
-def hass_storage() -> dict:
-    """Allow HA to read and write real Store files instead of mocked data."""
-    return {}
-
-
-@pytest.fixture
-def isolated_hass(hass, tmp_path):
-    """Check that the test's auth writes reach only the temporary directory."""
-    assert (
-        Path(hass.config.config_dir).resolve() == tmp_path.resolve()
-    ), "FAIL_TARGET_ISOLATION"
-    return hass
+    assert async_get_hass_or_none() is None
+    hass = HomeAssistant(str(tmp_path))
+    (tmp_path / ".storage").mkdir()
+    # The auth store resolves the registries while loading, and these wait for
+    # the config entries from 2026.11 on.
+    hass.config_entries = ConfigEntries(hass, {})
+    await hass.config_entries.async_initialize()
+    for registry in (device_registry, entity_registry):
+        if setup := getattr(registry, "async_setup", None):
+            setup(hass)
+        await registry.async_load(hass)
+    hass.auth = await auth_manager_from_config(hass, [], [])
+    yield hass
+    await hass.async_stop(force=True)
 
 
 async def test_installed_auth_storage_can_be_confirmed_and_reopened(
