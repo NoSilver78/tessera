@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-import custom_components.tessera as tessera_init
 import pytest
+from custom_components.tessera import config_flow, targets
 from custom_components.tessera.config_flow import (
     TesseraConfigFlow,
     TesseraOptionsFlow,
@@ -29,7 +29,25 @@ from custom_components.tessera.schema import (
     default_policy_data,
     validate_policy_data,
 )
+from custom_components.tessera.store import TesseraStore
+from custom_components.tessera.targets import Markers
 from homeassistant import data_entry_flow
+from homeassistant.core import HomeAssistant
+
+MARKERS = Markers(
+    {"living": "area-created"},
+    {"eg": "floor-created"},
+    {"cozy": "label-created"},
+    {},
+    frozenset(),
+    True,
+)
+
+
+@pytest.fixture(autouse=True)
+def _target_markers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Supply fixed registry identities for the fake preview registry."""
+    monkeypatch.setattr(targets, "read_markers", lambda _hass: MARKERS)
 
 
 class FakeStore:
@@ -86,6 +104,10 @@ class RecordingStore:
         self.saved_config: dict[str, Any] | None = None
         self.saved_policy: dict[str, Any] | None = None
 
+    async def async_load_runtime(self) -> str:
+        """Return no committed runtime for this store fixture."""
+        return "missing"
+
     async def async_load_config(self) -> dict[str, Any]:
         """Return the preloaded config."""
         return self._config
@@ -97,6 +119,11 @@ class RecordingStore:
     async def async_save_config(self, config: dict[str, Any]) -> None:
         """Record a saved config."""
         self.saved_config = config
+
+    async def async_save_config_confirmed(self, config: dict[str, Any]) -> bool:
+        """Record a confirmed write to the in-memory store."""
+        await self.async_save_config(config)
+        return self.saved_config == config
 
     async def async_save_policy(self, policy: dict[str, Any]) -> None:
         """Record a saved policy."""
@@ -193,6 +220,7 @@ def test_add_role_and_remove_role_updates_config_and_grants() -> None:
         role_id="viewer",
         read=True,
         control=False,
+        markers=MARKERS,
     )
     policy = set_floor_grant(
         config,
@@ -201,6 +229,7 @@ def test_add_role_and_remove_role_updates_config_and_grants() -> None:
         role_id="viewer",
         read=True,
         control=False,
+        markers=MARKERS,
     )
 
     policy["label_grants"] = {"kids": {"viewer": {"read": True, "control": False}}}
@@ -270,6 +299,7 @@ def test_add_area_grant_is_schema_aware_and_never_bare_true() -> None:
         role_id="operator",
         read=False,
         control=True,
+        markers=MARKERS,
     )
 
     leaf = policy["area_grants"]["living"]["operator"]
@@ -290,6 +320,7 @@ def test_add_area_grant_rejects_unknown_role_and_empty_leaf() -> None:
             role_id="ghost",
             read=True,
             control=False,
+            markers=MARKERS,
         )
 
     with pytest.raises(TesseraSchemaError):
@@ -300,6 +331,7 @@ def test_add_area_grant_rejects_unknown_role_and_empty_leaf() -> None:
             role_id="viewer",
             read=False,
             control=False,
+            markers=MARKERS,
         )
 
 
@@ -314,6 +346,7 @@ def test_set_floor_grant_is_schema_aware_and_control_implies_read() -> None:
         role_id="operator",
         read=False,
         control=True,
+        markers=MARKERS,
     )
 
     leaf = policy["floor_grants"]["eg"]["operator"]
@@ -334,6 +367,7 @@ def test_set_floor_grant_rejects_unknown_role() -> None:
             role_id="ghost",
             read=True,
             control=False,
+            markers=MARKERS,
         )
 
 
@@ -347,6 +381,7 @@ def test_set_floor_grant_false_false_removes_idempotently() -> None:
         role_id="viewer",
         read=True,
         control=False,
+        markers=MARKERS,
     )
 
     removed = set_floor_grant(
@@ -356,6 +391,7 @@ def test_set_floor_grant_false_false_removes_idempotently() -> None:
         role_id="viewer",
         read=False,
         control=False,
+        markers=MARKERS,
     )
     removed_again = set_floor_grant(
         config,
@@ -364,6 +400,7 @@ def test_set_floor_grant_false_false_removes_idempotently() -> None:
         role_id="viewer",
         read=False,
         control=False,
+        markers=MARKERS,
     )
 
     assert removed["floor_grants"] == {}
@@ -380,9 +417,12 @@ def test_remove_floor_grant_deletes_empty_floor_bucket() -> None:
         role_id="viewer",
         read=True,
         control=False,
+        markers=MARKERS,
     )
 
-    assert remove_floor_grant(policy, "eg::viewer")["floor_grants"] == {}
+    assert (
+        remove_floor_grant(policy, "eg::viewer", markers=MARKERS)["floor_grants"] == {}
+    )
 
 
 def test_set_label_grant_is_schema_aware_and_control_implies_read() -> None:
@@ -396,6 +436,7 @@ def test_set_label_grant_is_schema_aware_and_control_implies_read() -> None:
         role_id="operator",
         read=False,
         control=True,
+        markers=MARKERS,
     )
 
     leaf = policy["label_grants"]["cozy"]["operator"]
@@ -416,6 +457,7 @@ def test_set_label_grant_rejects_unknown_role() -> None:
             role_id="ghost",
             read=True,
             control=False,
+            markers=MARKERS,
         )
 
 
@@ -429,6 +471,7 @@ def test_set_label_grant_false_false_removes_idempotently() -> None:
         role_id="viewer",
         read=True,
         control=False,
+        markers=MARKERS,
     )
 
     removed = set_label_grant(
@@ -438,6 +481,7 @@ def test_set_label_grant_false_false_removes_idempotently() -> None:
         role_id="viewer",
         read=False,
         control=False,
+        markers=MARKERS,
     )
     removed_again = set_label_grant(
         config,
@@ -446,6 +490,7 @@ def test_set_label_grant_false_false_removes_idempotently() -> None:
         role_id="viewer",
         read=False,
         control=False,
+        markers=MARKERS,
     )
 
     assert removed["label_grants"] == {}
@@ -462,9 +507,13 @@ def test_remove_label_grant_deletes_empty_label_bucket() -> None:
         role_id="viewer",
         read=True,
         control=False,
+        markers=MARKERS,
     )
 
-    assert remove_label_grant(policy, "cozy::viewer")["label_grants"] == {}
+    assert (
+        remove_label_grant(policy, "cozy::viewer", markers=MARKERS)["label_grants"]
+        == {}
+    )
 
 
 def test_remove_area_grant_deletes_empty_area_bucket() -> None:
@@ -477,9 +526,13 @@ def test_remove_area_grant_deletes_empty_area_bucket() -> None:
         role_id="viewer",
         read=True,
         control=False,
+        markers=MARKERS,
     )
 
-    assert remove_area_grant(policy, "living::viewer")["area_grants"] == {}
+    assert (
+        remove_area_grant(policy, "living::viewer", markers=MARKERS)["area_grants"]
+        == {}
+    )
 
 
 @pytest.mark.asyncio
@@ -495,6 +548,7 @@ async def test_compile_preview_updates_hass_data_without_native_write(
         role_id="viewer",
         read=True,
         control=True,
+        markers=MARKERS,
     )
     hass = FakeHass()
     hass.data[DOMAIN] = {"entry-1": {"store": FakeStore()}}  # a loaded entry
@@ -507,9 +561,8 @@ async def test_compile_preview_updates_hass_data_without_native_write(
     await _compile_preview(
         hass,
         "entry-1",
-        FakeStore(),
+        RecordingStore(config, policy),
         config=config,
-        policy=policy,
     )
 
     assert hass.data[DOMAIN]["entry-1"]["compiled"] == {
@@ -539,9 +592,7 @@ async def test_compile_preview_never_creates_a_bucket_for_an_unloaded_entry(
         classmethod(lambda cls, hass: FakeResolver()),
     )
 
-    await _compile_preview(
-        hass, "entry-1", FakeStore(), config=config, policy=default_policy_data()
-    )
+    await _compile_preview(hass, "entry-1", FakeStore(), config=config)
 
     assert "entry-1" not in hass.data.get(DOMAIN, {})
 
@@ -562,7 +613,6 @@ async def test_compile_preview_off_clears_stale_preview() -> None:
         "entry-1",
         FakeStore(),
         config=set_mode(default_config_data(), "off"),
-        policy=default_policy_data(),
     )
 
     assert "compiled" not in hass.data[DOMAIN]["entry-1"]
@@ -587,54 +637,82 @@ async def test_options_flow_unknown_action_aborts() -> None:
     assert result["reason"] == "unknown_action"
 
 
+@pytest.fixture
+def hass_config_dir(hass_tmp_config_dir: str) -> str:
+    """Isolate the auth fixture used by the options flow test."""
+    return hass_tmp_config_dir
+
+
 @pytest.mark.asyncio
 async def test_options_flow_set_mode_saves_and_finishes(
-    monkeypatch: pytest.MonkeyPatch,
+    hass: HomeAssistant, hass_tmp_config_dir: str
 ) -> None:
-    """A valid mode persists config and finishes the flow without native writes."""
-    monkeypatch.setattr(
-        "custom_components.tessera.config_flow.AreaEntityResolver.from_hass",
-        classmethod(lambda cls, hass: FakeResolver()),
-    )
-    store = RecordingStore()
-
-    result = await _options_flow(store).async_step_set_mode({"mode": "monitor"})
+    """A valid monitor choice is confirmed without changing native groups."""
+    assert hass.config.config_dir == hass_tmp_config_dir, "FAIL_TARGET_ISOLATION"
+    store = TesseraStore(hass)
+    user = await hass.auth.async_create_user("member", group_ids=["system-users"])
+    flow = _options_flow(store)
+    flow.hass = hass
+    result = await flow.async_step_set_mode({"mode": "monitor"})
 
     assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
-    assert store.saved_config is not None
-    assert store.saved_config["mode"] == "monitor"
+    assert (await store.async_load_config())["mode"] == "monitor"
+    assert [group.id for group in user.groups] == ["system-users"]
+    assert store._hass.data.get(DOMAIN, {}) == {}
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("effective", ["off", "restore_pending"])
 async def test_options_flow_set_mode_refreshes_live_entry_via_central_handler(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, effective: str
 ) -> None:
-    """A live mode change uses setup's central enforce/restore handler."""
-    calls: list[tuple[str, dict[str, Any]]] = []
-    store = RecordingStore()
+    """The options handler delegates persistence and reports incomplete restore."""
+    calls = []
+    store = RecordingStore(config=set_mode(default_config_data(), "enforce"))
     flow = _options_flow(store)
-    flow.hass.data[DOMAIN] = {"entry-1": {"store": store, "mode": "enforce"}}
+    data = {"store": store, "mode": "enforce"}
+    flow.hass.data[DOMAIN] = {"entry-1": data}
 
-    async def fake_compile_safely(
-        _hass: Any, entry_id: str, entry_data: dict[str, Any]
-    ) -> None:
+    async def placeholders(_hass: Any, effective: str, reason: str) -> dict[str, str]:
+        return {"effective": effective, "reason": reason}
+
+    monkeypatch.setattr(config_flow, "status_placeholders", placeholders)
+
+    class Controller:
+        async def set_mode(self, mode: str) -> dict[str, Any]:
+            assert store.saved_config is None
+            await store.async_save_config(
+                set_mode(await store.async_load_config(), mode)
+            )
+            data["mode"] = mode
+            return {
+                "desired_mode": mode,
+                "effective": effective,
+                "reason": (
+                    "restart_required" if effective == "restore_pending" else None
+                ),
+            }
+
+    def get_controller(hass: Any, entry_id: str, entry_data: dict[str, Any]) -> Any:
         calls.append((entry_id, entry_data))
-        entry_data["mode"] = store.saved_config["mode"]
+        assert hass is flow.hass
+        return Controller()
 
-    async def fail_preview(*_args: Any, **_kwargs: Any) -> None:
-        raise AssertionError("live entry must not use preview-only path")
-
-    monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile_safely)
-    monkeypatch.setattr(
-        "custom_components.tessera.config_flow._compile_preview", fail_preview
-    )
-
+    monkeypatch.setattr(config_flow, "get_controller", get_controller)
     result = await flow.async_step_set_mode({"mode": "off"})
 
-    assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
+    if effective == "off":
+        assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
+    else:
+        assert result["type"] == data_entry_flow.FlowResultType.ABORT
+        assert result["reason"] == "saved_not_applied"
+        assert result["description_placeholders"] == {
+            "effective": "restore_pending",
+            "reason": "restart_required",
+        }
     assert store.saved_config["mode"] == "off"
-    assert calls == [("entry-1", flow.hass.data[DOMAIN]["entry-1"])]
-    assert flow.hass.data[DOMAIN]["entry-1"]["mode"] == "off"
+    assert calls == [("entry-1", data)]
+    assert data["mode"] == "off"
 
 
 @pytest.mark.asyncio
@@ -658,3 +736,68 @@ async def test_options_flow_remove_role_without_roles_shows_no_roles() -> None:
     assert result["type"] == data_entry_flow.FlowResultType.FORM
     assert result["step_id"] == "remove_role"
     assert result["errors"] == {"base": "no_roles"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("applied", [True, False], ids=["applied", "unapplied"])
+async def test_options_saved_grant_reports_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    applied: bool,
+) -> None:
+    """The role and grant editors use the same outcome as the mode step."""
+    store = RecordingStore(
+        config=add_role(set_mode(default_config_data(), "enforce"), "viewer")
+    )
+    flow = _options_flow(store)
+    flow.hass.data[DOMAIN] = {"entry-1": {"store": store, "mode": "enforce"}}
+
+    async def refresh(*_args: Any) -> dict[str, Any]:
+        assert store.saved_policy["area_grants"] == {
+            "living": {"viewer": {"read": True}}
+        }
+        return {
+            "desired_mode": "enforce",
+            "effective": "enforced" if applied else "stale",
+            "reason": None if applied else "blocked:d9",
+        }
+
+    async def placeholders(_hass: Any, effective: str, reason: str) -> dict[str, str]:
+        return {"effective": effective, "reason": reason}
+
+    monkeypatch.setattr(config_flow, "_refresh_loaded_entry", refresh)
+    monkeypatch.setattr(config_flow, "read_markers", lambda _hass: MARKERS)
+    monkeypatch.setattr(config_flow, "status_placeholders", placeholders)
+    result = await flow.async_step_add_area_grant(
+        {"area_id": "living", "role_id": "viewer", "read": True, "control": False}
+    )
+    if applied:
+        assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
+        return
+    assert result["type"] == data_entry_flow.FlowResultType.ABORT
+    assert result["reason"] == "saved_not_applied"
+    assert result["description_placeholders"] == {
+        "effective": "stale",
+        "reason": "blocked:d9",
+    }
+
+
+@pytest.mark.asyncio
+async def test_options_unloaded_enforce_aborts_with_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unloaded integration cannot apply enforce or save it as confirmed."""
+    store = RecordingStore(config=set_mode(default_config_data(), "off"))
+    flow = _options_flow(store)
+
+    async def placeholders(_hass: Any, effective: str, reason: str) -> dict[str, str]:
+        return {"effective": effective, "reason": reason}
+
+    monkeypatch.setattr(config_flow, "status_placeholders", placeholders)
+    result = await flow.async_step_set_mode({"mode": "enforce"})
+    assert result["type"] == data_entry_flow.FlowResultType.ABORT
+    assert result["reason"] == "saved_not_applied"
+    assert result["description_placeholders"] == {
+        "effective": "unknown",
+        "reason": "integration_not_loaded",
+    }
+    assert store.saved_config is None

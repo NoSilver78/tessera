@@ -58,15 +58,147 @@
         "data": {
           "grant": "Grant"
         }
+      },
+      "authentik_connect": {
+        "title": "Connect Authentik",
+        "description": "Enter the HTTPS discovery URL of your Home Assistant OIDC provider and a read-only API token. Leave the token blank to keep it for the same origin. A different issuer discards the saved group mappings.",
+        "data": {
+          "discovery_url": "OIDC discovery URL",
+          "token": "API token"
+        }
+      },
+      "authentik_map": {
+        "title": "Map a group",
+        "description": "Choose the Authentik group to map to Tessera roles.",
+        "data": {
+          "group_id": "Authentik group"
+        }
+      },
+      "authentik_roles": {
+        "title": "Map Tessera roles",
+        "description": "Leave the role selection empty to delete this mapping. {sync_warning}",
+        "data": {
+          "roles": "Roles",
+          "allow_admin": "Allow admin roles"
+        }
+      },
+      "authentik_preview": {
+        "title": "Preview",
+        "description": "{blocked}\n\n**Preview. Nothing was changed.**\n\nThe service account must be able to see all accounts and groups. Otherwise entries can be missing here without Tessera noticing.\n\n**Newly proposed**\n\n{add}\n\n**Proposed withdrawals**\n\n{remove}\n\n**Already assigned and backed by a group**\n\n{existing}\n\n**Assigned locally only (stays)**\n\n{manual}\n\n**Accounts without a matching Home Assistant user**\n\n{unlinked}\n\n**Ambiguous accounts**\n\n{ambiguous}\n\n**Accounts disabled in Authentik**\n\n{inactive}\n\n**Home Assistant owners and admins with OIDC credentials**\n\n{privileged}\n\n**Notices**\n\n{warnings}"
+      },
+      "authentik_remove": {
+        "title": "Remove Authentik connection",
+        "description": "Confirm removal of the connection and its group mappings."
+      },
+      "authentik_missing_group": {
+        "title": "Missing Authentik group",
+        "description": "You can keep or delete the saved mapping. {sync_warning}",
+        "data": {
+          "action": "Mapping"
+        }
+      },
+      "authentik_enable": {
+        "title": "Turn on directory sync",
+        "description": "Choose whether matching roles you assigned manually should become managed. Next, check the preview. Tessera syncs every five minutes. It withdraws roles you let it take over when their group no longer grants them.",
+        "data": {
+          "take_over": "Take over matching existing roles"
+        }
+      },
+      "authentik_enable_confirm": {
+        "title": "Turn on directory sync",
+        "description": "{changed}\n\n{reason}\n\n**Grants**\n\n{add}\n\n**Withdrawals**\n\n{remove}\n\n**Roles to take over**\n\n{take_over}\n\n**Notices**\n\n{warnings}",
+        "data": {
+          "preview_confirmed": "I checked the preview.",
+          "oidc_confirmed": "I checked that require_existing_user is on, automatic_user_linking is off, and roles.admin is empty in hass-oidc-auth."
+        }
+      },
+      "authentik_approve": {
+        "title": "Approve role withdrawals",
+        "description": "{changed}\n\n{reason}\n\n**Grants**\n\n{add}\n\n**Withdrawals**\n\n{remove}\n\n**Roles to take over**\n\n{take_over}\n\n**Notices**\n\n{warnings}"
+      },
+      "authentik_disable": {
+        "title": "Turn off directory sync",
+        "description": "Choose what happens to managed roles.",
+        "data": {
+          "action": "Managed roles"
+        }
+      },
+      "authentik_provenance": {
+        "title": "Confirm role origin",
+        "description": "If sync is on, it resumes immediately. If switching off had started, it is completed. Existing roles will count as assigned by hand. Tessera will no longer withdraw them automatically."
+      },
+      "authentik_disable_resume": {
+        "title": "Turn off directory sync",
+        "description": "Continue with your saved choice. {choice}"
       }
     },
     "error": {
       "invalid": "That input is not valid. Please check it and try again.",
       "no_roles": "Add a Tessera role first.",
-      "no_area_grants": "There are no area grants to remove."
+      "no_area_grants": "There are no area grants to remove.",
+      "invalid_url": "Enter a valid HTTPS Authentik discovery URL.",
+      "issuer_mismatch": "The discovery issuer has an unexpected origin or differs from the saved issuer.",
+      "auth_failed": "Authentik rejected the API token. Check its read permissions and whether it expires: Authentik then changes the key automatically.",
+      "cannot_connect": "Authentik could not be reached successfully.",
+      "invalid_response": "The Authentik response is invalid or too large. Check the accounts and groups.",
+      "token_privileged": "Use a token belonging to a read-only account without superuser privileges.",
+      "incomplete": "Authentik returned an incomplete list. Check the global read permissions and try again.",
+      "mapping_invalid": "The group mapping file is invalid. Use Turn off directory sync to back it up and replace it. This clears your mappings.",
+      "mapping_save_failed": "Tessera could not confirm the group mapping on disk. Check storage and try again.",
+      "unknown_role": "A selected Tessera role no longer exists.",
+      "directory_confirmation_required": "Check the preview and your OIDC settings, then tick both boxes.",
+      "role_save_failed": "Tessera could not confirm the role change on disk. Check storage and try again.",
+      "role_removed_mapping_failed": "Tessera removed the role but could not confirm the mapping cleanup. Check storage and edit the affected mapping."
     },
     "abort": {
-      "unknown_action": "Unknown action."
+      "saved_not_applied": "Tessera could not confirm the change. Current state: {effective}. {reason}",
+      "unknown_action": "Unknown action.",
+      "policy_missing": "The saved Tessera rules are missing. Restore the rules or choose Off.",
+      "issuer_mismatch": "The discovery issuer has an unexpected origin or differs from the saved issuer.",
+      "auth_failed": "Authentik rejected the API token. Check its read permissions and whether it expires: Authentik then changes the key automatically.",
+      "cannot_connect": "Authentik could not be reached successfully.",
+      "invalid_response": "The Authentik response is invalid or too large. Check the accounts and groups.",
+      "token_privileged": "Use a token belonging to a read-only account without superuser privileges.",
+      "incomplete": "Authentik returned an incomplete list. Check the global read permissions and try again.",
+      "mapping_invalid": "The group mapping file is invalid. Use Turn off directory sync to back it up and replace it. This clears your mappings.",
+      "mapping_save_failed": "Tessera could not confirm the group mapping on disk. Check storage and try again.",
+      "directory_changed": "The connection changed. Open Tessera options again.",
+      "directory_not_connected": "Connect Authentik first.",
+      "directory_no_groups": "There are no groups in Authentik and no saved mappings.",
+      "directory_local_invalid": "The local Tessera configuration is invalid.",
+      "invalid_url": "Enter a valid HTTPS Authentik discovery URL.",
+      "directory_cancelled": "You closed the dialog.",
+      "directory_in_use": "Turn off directory sync before removing or replacing the connection.",
+      "directory_not_loaded": "Start Tessera and open its options again.",
+      "directory_already_enabled": "Sync is already on. Use Preview to check your mappings.",
+      "directory_already_off": "Sync is already off and there are no managed roles to clear.",
+      "directory_off_pending": "Turning off directory sync is incomplete. Open Turn off directory sync to continue.",
+      "directory_sync_off": "Turn on directory sync first.",
+      "directory_provenance_not_needed": "There is no role origin to confirm. If the directory file is missing, use Turn off directory sync to clear managed roles.",
+      "directory_approval_not_needed": "There are no withdrawals to approve. Check the directory status in the Tessera panel.",
+      "directory_choose_off_action": "Choose whether to withdraw or keep managed roles.",
+      "directory_save_failed": "Tessera could not confirm the change on disk. Check storage and try again.",
+      "directory_saved_not_applied": "Tessera saved the roles. Check the panel or Repairs to see when they take effect.",
+      "directory_confirmation_required": "Check the preview and your OIDC settings, then tick both boxes.",
+      "provenance_lost": "Tessera cannot tell who assigned the roles. Open Confirm role origin, or turn off sync and choose to keep the roles.",
+      "bulk_removal": "Many people would lose roles. Check the groups and mappings before you approve the withdrawals.",
+      "multiple_missing": "Several Authentik accounts are missing. Check the accounts and read permissions before you approve the withdrawals.",
+      "unknown_role": "A mapped role is missing. Edit or remove its group mapping.",
+      "unmanageable_user": "Tessera cannot manage some users. Check their permissions in Home Assistant.",
+      "active_unknown": "Tessera could not check whether some accounts are active. Check them in Authentik.",
+      "admin_not_allowed": "Tessera skipped an admin role. Check whether its group mapping may grant admin roles.",
+      "ambiguous_identity": "Some OIDC credentials match more than one link. Check the OIDC credentials and assign the affected roles manually if you need to reset their origin.",
+      "admin_unclear": "An account still has admin access after a role withdrawal. Check its groups in Home Assistant.",
+      "duplicate_account": "Two Authentik accounts have the same ID. Check the accounts in Authentik.",
+      "duplicate_group": "Two Authentik groups have the same ID. Check the groups in Authentik.",
+      "duplicate_link": "An account or user has more than one link. Check the OIDC credentials in Home Assistant.",
+      "invalid_managed": "Some directory roles are missing from the local assignments. Check your role assignments in Tessera.",
+      "unknown_group": "A referenced group is missing in Authentik. Check the groups and your global read permissions.",
+      "group_depth": "A chain of parent groups is too long. Use at most ten levels above a direct group.",
+      "directory_enable_failed": "Directory sync is off. Tessera could not confirm activation on disk. Some roles may already be assigned. Check storage and try again. Use “Turn off directory sync” to withdraw these roles.",
+      "directory_approval_wait_success": "Wait for the next successful sync.",
+      "role_save_failed": "Tessera could not confirm the role change on disk. Check storage and try again.",
+      "directory_enable_waiting": "Turning sync on would remove roles from many people, or several accounts are missing. Check the groups and accounts in Authentik. Use “Turn off directory sync” to withdraw the roles from the interrupted attempt and start again."
     }
   },
   "selector": {
@@ -76,18 +208,217 @@
         "add_role": "Add role",
         "remove_role": "Remove role",
         "add_area_grant": "Add area grant",
-        "remove_area_grant": "Remove area grant"
+        "remove_area_grant": "Remove area grant",
+        "authentik_connect": "Connect Authentik",
+        "authentik_map": "Map a group",
+        "authentik_preview": "Preview",
+        "authentik_remove": "Remove Authentik connection",
+        "authentik_enable": "Turn on directory sync",
+        "authentik_disable": "Turn off directory sync",
+        "authentik_approve": "Approve role withdrawals",
+        "authentik_provenance": "Confirm role origin"
+      }
+    },
+    "status_mode": {
+      "options": {
+        "off": "Off",
+        "monitor": "Preview",
+        "enforce": "Apply permissions"
+      }
+    },
+    "status_effective": {
+      "options": {
+        "off": "Off",
+        "monitor": "Preview active",
+        "enforced": "Permissions active",
+        "stale": "Permissions out of date",
+        "legacy_live": "Earlier permissions still active",
+        "restore_pending": "Restore awaiting confirmation",
+        "unknown": "Current permissions unconfirmed"
+      }
+    },
+    "status_panel": {
+      "options": {
+        "desired_mode": "Requested mode",
+        "effective": "Current state",
+        "suspended": "Suspended grants",
+        "suspended_row": "Suspended",
+        "admin_unclear": "Check admin access for",
+        "users_without_group": "Check accounts without a group",
+        "stale": "Revoked access and new accounts have not been taken into account yet.",
+        "global_read_users": "Accounts with global read access"
+      }
+    },
+    "status_reason": {
+      "options": {
+        "admin_handover": "Set up a second active administrator or owner in Home Assistant. Then try again.",
+        "admin_revocation_not_authorised": "Tessera could not verify who granted administrator access. Check the affected accounts in Home Assistant.",
+        "apply_complete": "Home Assistant confirmed the new permissions.",
+        "apply_unfinished": "Tessera is still checking an earlier change. Check Repairs.",
+        "auth_unconfirmed": "Home Assistant could not confirm the saved permissions. Check Repairs.",
+        "blocked-cauth": "Tessera could not read users and groups in Home Assistant. Check Repairs.",
+        "blocked-ccompile": "Tessera could not prepare the new permissions. Check your roles and permissions.",
+        "blocked-cd9": "Another integration may change permissions. Run Tessera's preflight check to see which one.",
+        "blocked-clinter": "Some roles give the same account conflicting access. Run Tessera's preflight check to find them.",
+        "blocked-cresolver": "Tessera could not read the devices and areas. Check Repairs.",
+        "blocked-cstore": "Tessera could not read its settings. Check Repairs.",
+        "blocked-cversion": "Tessera has not verified this Home Assistant version. Check for a Tessera update.",
+        "commit_unconfirmed": "Tessera could not confirm that the change finished. Check Repairs.",
+        "empty_binding": "An account would be left without a group. Check its role assignments.",
+        "enforce_desired": "Tessera is preparing to apply the permissions.",
+        "forbidden_group": "Tessera could not apply the proposed group assignment. Check the account and its roles.",
+        "idle": "There is no unfinished change.",
+        "incomplete_target": "The account list is incomplete. Check your accounts and try again.",
+        "integration_not_loaded": "Tessera is not running. Enable it to apply your settings.",
+        "interrupted": "An earlier change was interrupted. Check Repairs before trying again.",
+        "invalid_restore_mode": "Choose Off or Preview to restore permissions.",
+        "journal_open": "Tessera is still handling an earlier change. Check Repairs.",
+        "journal_unconfirmed": "Tessera could not confirm the record of this change. Check Repairs.",
+        "legacy_after_runtime": "An older Tessera version left an unfinished change. Check Repairs and choose the mode again.",
+        "legacy_apply_open": "Tessera found an unfinished change from an older version. Check Repairs.",
+        "line_unvalidated": "Tessera has not verified this Home Assistant version. Check for a Tessera update.",
+        "missing_default_group": "Tessera could not prepare its default group. Check Repairs.",
+        "missing_group": "A group needed to restore access is missing. Check the affected accounts in Home Assistant.",
+        "mode_mismatch": "Permissions applied earlier are still active. Choose the desired mode again to confirm your choice.",
+        "mode_unconfirmed": "Tessera could not confirm the saved mode. Check Repairs and try again.",
+        "native_changed": "Users or permissions changed during this operation. Check your settings and try again.",
+        "native_mismatch": "The permissions in Home Assistant differ from those Tessera expected. Check Repairs.",
+        "native_unreadable": "Tessera could not check the current permissions in Home Assistant. Check Repairs.",
+        "native_writer_unavailable": "Tessera could not finish restoring permissions. Check Repairs.",
+        "no_apply_journal": "Tessera could not find the record of the unfinished change. Check Repairs.",
+        "no_restore_journal": "Tessera could not find the record of the restore. Check Repairs.",
+        "not_verifiable": "Tessera could not verify that permissions match the requested change. Check Repairs.",
+        "recovery_unreadable": "Tessera could not read the information needed to restore access. Check Repairs.",
+        "refused": "Tessera stopped the change. Check Repairs.",
+        "restart_required": "Permissions have been restored. Check them in Home Assistant after the next restart. You can then ignore this notice.",
+        "restore_complete": "Home Assistant confirmed the restored permissions.",
+        "restore_pending": "Tessera has not confirmed the restore. Check Repairs.",
+        "restore_unfinished": "Tessera is still restoring permissions. Check Repairs.",
+        "rolled_back": "Tessera returned to the previous permissions. Check Repairs before trying again.",
+        "rollback_failed": "Tessera could not return to the previous permissions. Check Repairs.",
+        "runtime_invalid": "Tessera's saved state is missing or damaged. Check Repairs and choose a mode.",
+        "runtime_marker_unconfirmed": "Tessera could not confirm its settings on disk. Check Repairs.",
+        "runtime_unconfirmed": "Tessera could not confirm its saved state. Check Repairs.",
+        "runtime_unreadable": "Tessera could not read its saved state. Check Repairs.",
+        "snapshot_missing": "Tessera cannot find the permissions from before installation. Check Repairs.",
+        "snapshot_unconfirmed": "Tessera could not confirm a copy of the previous permissions. Check Repairs.",
+        "stale_binding": "An account changed during the operation. Check it in Home Assistant and try again.",
+        "state_unconfirmed": "Tessera could not confirm the saved restore information. Check Repairs.",
+        "status_unavailable": "Check Repairs and try again.",
+        "target_markers_unconfirmed": "Tessera could not confirm which objects these permissions belong to. Check Repairs.",
+        "unconfirmed": "Tessera could not confirm that the change finished. Check Repairs.",
+        "unexpected_error": "An error interrupted the operation. Check Repairs.",
+        "unmanaged_policy_expansion": "The change would give more access to an account Tessera does not manage. Check its group assignments.",
+        "unsupported_version": "Tessera has not verified this Home Assistant version. Check for a Tessera update.",
+        "write_failed": "Home Assistant could not save a permission change. Check Repairs.",
+        "native_drift": "Permissions changed in Home Assistant. Check current access.",
+        "policy_missing": "The saved Tessera rules are missing. Restore the rules or choose Off."
+      }
+    },
+    "directory_missing_action": {
+      "options": {
+        "keep": "Keep",
+        "remove": "Delete"
+      }
+    },
+    "directory_preview": {
+      "options": {
+        "empty": "None",
+        "not_calculated": "Not calculated",
+        "unknown": "Review this notice and run the preview again.",
+        "missing_group": "(missing in Authentik)",
+        "inactive_account": "{account} is disabled in Authentik, so no role is proposed.",
+        "incomplete": "The Authentik data is incomplete. Check your global read permissions and try again.",
+        "duplicate_account": "Two Authentik accounts have the same ID. Check the accounts in Authentik.",
+        "duplicate_group": "Two Authentik groups have the same ID. Check the groups in Authentik.",
+        "duplicate_link": "An account or user has more than one link. Check the OIDC credentials in Home Assistant.",
+        "unknown_role": "A role mapped to {group} no longer exists. Edit or remove the mapping.",
+        "invalid_managed": "Some directory roles are missing from the local assignments. Check your role assignments in Tessera.",
+        "unknown_group": "A referenced group is missing in Authentik. Check the groups and your global read permissions.",
+        "group_depth": "A chain of parent groups is too long. Use at most ten levels above a direct group.",
+        "bulk_removal": "Too many users would lose roles. Check the Authentik groups and Tessera mappings.",
+        "unmanageable_user": "Tessera cannot manage {user}. Check this user's permissions in Home Assistant.",
+        "active_unknown": "Tessera could not tell if {account} is active. Check the account in Authentik.",
+        "group_cycle": "Some parent groups refer back to each other. Check the group hierarchy in Authentik.",
+        "admin_not_allowed": "Tessera skipped the admin role {role} for {user}. If you intend to grant it, allow admin roles for {group}.",
+        "managed_without_link": "Some users have directory roles but no linked account. Check their OIDC credentials.",
+        "ambiguous_identity": "{account} has an ambiguous link to Home Assistant ({users}). Check the OIDC credentials.",
+        "no_identity_match": "No OIDC credential matches an Authentik account. Check the issuer and the hashed user ID mode.",
+        "mapped_group_missing": "Tessera could not find {group} in Authentik. Check your read permissions or remove the mapping.",
+        "reason_invalid_url": "Enter a valid HTTPS Authentik discovery URL.",
+        "reason_issuer_mismatch": "The discovery issuer has an unexpected origin or differs from the saved issuer.",
+        "reason_auth_failed": "Authentik rejected the API token. Check its read permissions and whether it expires: Authentik then changes the key automatically.",
+        "reason_cannot_connect": "Authentik could not be reached successfully.",
+        "reason_invalid_response": "The Authentik response is invalid or too large. Check the accounts and groups.",
+        "reason_token_privileged": "Use a token belonging to a read-only account without superuser privileges.",
+        "reason_incomplete": "Authentik returned an incomplete list. Check the global read permissions and try again.",
+        "reason_mapping_invalid": "The group mapping file is invalid. Use Turn off directory sync to back it up and replace it. This clears your mappings.",
+        "reason_mapping_save_failed": "Tessera could not confirm the group mapping on disk. Check storage and try again.",
+        "reason_directory_changed": "The connection changed. Open Tessera options again.",
+        "reason_directory_in_use": "Turn off directory sync before removing or replacing the connection.",
+        "reason_directory_not_connected": "Connect Authentik first.",
+        "reason_directory_local_invalid": "The local Tessera configuration is invalid.",
+        "reason_directory_sync_off": "Turn on directory sync first.",
+        "reason_directory_off_pending": "Turning off directory sync is incomplete. Open Turn off directory sync to continue.",
+        "reason_duplicate_account": "Two Authentik accounts have the same ID. Check the accounts in Authentik.",
+        "reason_duplicate_group": "Two Authentik groups have the same ID. Check the groups in Authentik.",
+        "reason_duplicate_link": "An account or user has more than one link. Check the OIDC credentials in Home Assistant.",
+        "reason_unknown_role": "A mapped role is missing. Edit or remove its group mapping.",
+        "reason_invalid_managed": "Some directory roles are missing from the local assignments. Check your role assignments in Tessera.",
+        "reason_unknown_group": "A referenced group is missing in Authentik. Check the groups and your global read permissions.",
+        "reason_group_depth": "A chain of parent groups is too long. Use at most ten levels above a direct group.",
+        "reason_bulk_removal": "Many people would lose roles. Check the groups and mappings before you approve the withdrawals.",
+        "reason_multiple_missing": "Several Authentik accounts are missing. Check the accounts and read permissions before you approve the withdrawals.",
+        "reason_unmanageable_user": "Tessera cannot manage some users. Check their permissions in Home Assistant.",
+        "reason_active_unknown": "Tessera could not check whether some accounts are active. Check them in Authentik.",
+        "reason_admin_not_allowed": "Tessera skipped an admin role. Check whether its group mapping may grant admin roles.",
+        "reason_ambiguous_identity": "Some OIDC credentials match more than one link. Check the OIDC credentials and assign the affected roles manually if you need to reset their origin.",
+        "reason_admin_unclear": "An account still has admin access after a role withdrawal. Check its groups in Home Assistant.",
+        "reason_provenance_lost": "Tessera cannot tell who assigned the roles. Open Confirm role origin, or turn off sync and choose to keep the roles.",
+        "reason_group_cycle": "Some parent groups refer back to each other. Check the group hierarchy in Authentik.",
+        "reason_managed_without_link": "Some users have directory roles but no linked account. Check their OIDC credentials.",
+        "reason_no_identity_match": "No OIDC credential matches an Authentik account. Check the issuer and the hashed user ID mode.",
+        "reason_config_save_failed": "Tessera could not confirm the change on disk. Check storage and try again.",
+        "proposal_changed": "The preview changed. Check it again.",
+        "reason_directory_file_lost": "The group mapping file is missing or invalid. Open Turn off directory sync to recover.",
+        "mapping_live": "Your change takes effect on the next sync without a preview.",
+        "off_withdraw": "Withdraw managed roles",
+        "off_keep": "Keep roles as manual assignments"
+      }
+    },
+    "directory_off_action": {
+      "options": {
+        "withdraw": "Withdraw managed roles",
+        "keep": "Keep roles as manual assignments"
+      }
+    },
+    "directory_status": {
+      "options": {
+        "off": "Directory sync is off.",
+        "never": "The first directory sync is pending.",
+        "ok": "Directory sync finished.",
+        "error": "Directory sync encountered a problem.",
+        "waiting_approval": "Directory sync is waiting for your approval.",
+        "provenance_lost": "Directory sync has stopped because role origin is unclear.",
+        "saved_not_applied": "Tessera saved the directory roles. They are still waiting to take effect.",
+        "last_success": "Last successful sync: {time}.",
+        "managed_users": "Accounts with managed roles: {count}.",
+        "unknown": "Check Tessera options or Repairs."
       }
     }
   },
   "services": {
+    "sync_directory": {
+      "name": "Synchronize directory",
+      "description": "Read Authentik and synchronize managed role assignments."
+    },
     "recompile": {
       "name": "Recompile",
-      "description": "Recompiles every loaded Tessera entry for its current mode: a read-only preview in off/monitor, or a native re-apply (writes the auth store) in enforce. Admin-only; takes no input."
+      "description": "Recompiles every loaded Tessera entry for its current mode: a read-only preview in off/monitor, or a native re-apply (writes the auth store) in enforce. Admin-only; takes no input. Reports an error if Tessera cannot confirm the current mode."
     },
     "acknowledge_component": {
       "name": "Acknowledge component",
-      "description": "Acknowledge a custom component so its D9 conflict-veto is overridden for the current installed version (admin-only; the ack auto-invalidates if the component changes).",
+      "description": "Acknowledge a custom component so its D9 conflict-veto is overridden for the current installed version (admin-only; the ack auto-invalidates if the component changes). Reports an error if Tessera cannot confirm the current mode.",
       "fields": {
         "domain": {
           "name": "Domain",
@@ -97,7 +428,7 @@
     },
     "revoke_component_ack": {
       "name": "Revoke component acknowledgement",
-      "description": "Revoke a D9 custom component acknowledgement and immediately recompile Tessera's current mode.",
+      "description": "Revoke a D9 custom component acknowledgement and immediately recompile Tessera's current mode. Reports an error if Tessera cannot confirm the current mode.",
       "fields": {
         "domain": {
           "name": "Domain",
@@ -107,7 +438,7 @@
     },
     "set_membership": {
       "name": "Set membership",
-      "description": "Assign Tessera roles to one Home Assistant user. Admin-only; in enforce mode this recompiles through Tessera's guarded apply path.",
+      "description": "Assign Tessera roles to one Home Assistant user. Admin-only; in enforce mode this recompiles through Tessera's guarded apply path. Reports an error if Tessera cannot confirm the current mode.",
       "fields": {
         "user_id": {
           "name": "User id",
@@ -121,7 +452,7 @@
     },
     "set_floor_grant": {
       "name": "Set floor grant",
-      "description": "Grant or remove a Tessera role's read/control access for every entity on a Home Assistant floor. Admin-only; in enforce mode this recompiles through Tessera's guarded apply path.",
+      "description": "Grant or remove a Tessera role's read/control access for every entity on a Home Assistant floor. Admin-only; in enforce mode this recompiles through Tessera's guarded apply path. Reports an error if Tessera cannot confirm the current mode.",
       "fields": {
         "floor_id": {
           "name": "Floor id",
@@ -143,7 +474,7 @@
     },
     "set_label_grant": {
       "name": "Set label grant",
-      "description": "Grant or remove a Tessera role's read/control access for every entity carrying a Home Assistant label (the entity itself, its device, or its area). Admin-only; in enforce mode this recompiles through Tessera's guarded apply path.",
+      "description": "Grant or remove a Tessera role's read/control access for every entity carrying a Home Assistant label (the entity itself, its device, or its area). Admin-only; in enforce mode this recompiles through Tessera's guarded apply path. Reports an error if Tessera cannot confirm the current mode.",
       "fields": {
         "label_id": {
           "name": "Label id",
@@ -165,7 +496,7 @@
     },
     "import": {
       "name": "Import model",
-      "description": "Provision the whole Tessera model in one declarative, idempotent call: each provided dimension replaces that dimension, omitted ones are preserved. Mode and D9 acks are never changed. Admin-only; in enforce mode this recompiles through Tessera's guarded apply path.",
+      "description": "Provision the whole Tessera model in one declarative, idempotent call: each provided dimension replaces that dimension, omitted ones are preserved. Mode and D9 acks are never changed. Admin-only; in enforce mode this recompiles through Tessera's guarded apply path. Reports an error if Tessera cannot confirm the current mode.",
       "fields": {
         "roles": {
           "name": "Roles",
@@ -193,13 +524,17 @@
         }
       }
     },
+    "clear_suspended_grants": {
+      "name": "Clear suspended grants",
+      "description": "Delete grant rows whose original target is missing or has changed identity. Admin-only. Reports an error if Tessera cannot confirm the current mode."
+    },
     "preflight": {
       "name": "Preflight (enforce readiness)",
-      "description": "Read-only dry run of the enforce pipeline: returns whether enforce would succeed, the full D9 component breakdown (which custom components would veto and why), cross-role linter conflicts, and a model summary. Writes nothing and never changes mode. Admin-only."
+      "description": "Check whether Tessera could apply permissions. The result includes current status, suspended grants, blocking integrations, role conflicts, and a model summary."
     },
     "set_mode": {
       "name": "Set mode",
-      "description": "Set Tessera's operating mode: off restores managed native auth state and stops, monitor compiles a read-only preview, enforce applies managed native auth after all gates pass. Admin-only. Routes through the same guarded apply path as setup, so entering enforce applies live and leaving it restores the pre-install snapshot.",
+      "description": "Set Tessera's operating mode: off restores managed native auth state and stops, monitor compiles a read-only preview, enforce applies managed native auth after all gates pass. Admin-only. Routes through the same guarded apply path as setup, so entering enforce applies live and leaving it restores the pre-install snapshot. Reports an error if the requested mode is not reached.",
       "fields": {
         "mode": {
           "name": "Mode",
@@ -209,17 +544,107 @@
     }
   },
   "issues": {
+    "grants_review": {
+      "title": "Review migrated Tessera grants",
+      "description": "{count} grant targets are newer than the Tessera installation. Review whether these are still the objects you intended to grant access to."
+    },
     "enforce_block_pending": {
-      "title": "Tessera could not recompile — enforce stays active",
-      "description": "Tessera could not re-apply entry {entry_id} and kept the last applied enforce state. Permissions stay as last applied until the block clears; a later change retries. Reason: {reason}."
+      "title": "The previous Tessera permissions still apply",
+      "description": "Revoked access and new accounts have not been taken into account yet. Run Tessera's preflight check. Entry {entry_id} ({reason})."
     },
     "enforce_fail_safe": {
-      "title": "Tessera fell back to monitor mode",
-      "description": "Tessera refused or stopped enforce mode for entry {entry_id} and persisted monitor mode. Reason: {reason}."
+      "title": "Tessera switched to preview",
+      "description": "The new permissions did not take effect. Run Tessera's preflight check. Entry {entry_id} ({reason})."
+    },
+    "storage_replaced": {
+      "title": "Tessera replaced the damaged configuration",
+      "description": "Tessera saved default settings while restoring Home Assistant access. The backup is at .storage/{backup}. This notice clears after a successful model import."
+    },
+    "runtime_attention": {
+      "title": "Current permissions are unconfirmed",
+      "description": "Check access in Home Assistant. Entry {entry_id} ({reason})."
+    },
+    "native_drift": {
+      "title": "Home Assistant permissions changed",
+      "description": "The permissions at startup differed from Tessera's last confirmed settings. Check access in Home Assistant. Entry {entry_id} ({reason})."
+    },
+    "users_without_group": {
+      "title": "Tessera found users without a group",
+      "description": "Entry {entry_id} has {reason} managed users without a Home Assistant group. Check their access in Home Assistant. (users_without_group)"
+    },
+    "lifecycle_restore": {
+      "title": "Tessera still needs to finish restoring permissions",
+      "description": "Reload or reinstall Tessera to resume the restore. Entry {entry_id} ({reason})."
+    },
+    "admin_handover": {
+      "title": "Tessera needs another active administrator",
+      "description": "Set up a second active administrator or owner in Home Assistant. Then try again. Entry {entry_id} (admin_handover)."
+    },
+    "admin_unclear": {
+      "title": "Tessera found administrators with unknown provenance",
+      "description": "There are {reason} managed administrators whose admin access Tessera cannot verify. First make sure you can sign in as a second active administrator or owner. To let Tessera manage admin access, keep the Tessera admin role and turn off Administrator in Home Assistant. To remove admin access, remove the Tessera admin role and turn off Administrator. To manage admin access in Home Assistant, remove the Tessera admin role, turn off Administrator, wait for the warning to clear for that account, then turn Administrator back on. (admin_unclear)"
     },
     "restore_fail_safe": {
-      "title": "Tessera restore needs attention",
-      "description": "Tessera could not complete restore for entry {entry_id}. It fell back to monitor mode where possible. Reason: {reason}."
+      "title": "Tessera has not confirmed the restore",
+      "description": "Check the affected accounts in Home Assistant. Entry {entry_id} ({reason})."
+    },
+    "restart_required": {
+      "title": "Check permissions after restart",
+      "description": "Permissions have been restored. Check them in Home Assistant after the next restart. You can then ignore this notice. ({reason})"
+    },
+    "directory_stale": {
+      "title": "Directory sync has been unsuccessful for over an hour",
+      "description": "Check the Authentik connection, the token, and the directory status in the Tessera panel."
+    },
+    "directory_waiting": {
+      "title": "Directory withdrawals need approval",
+      "description": "Check your accounts, groups, and read permissions in Authentik. Then open Approve role withdrawals in the Tessera options."
+    },
+    "directory_provenance": {
+      "title": "The origin of directory roles is unclear",
+      "description": "Open the Tessera options. Use Confirm role origin to treat the existing roles as manually assigned. If the directory file was lost or damaged, use Turn off directory sync."
+    },
+    "directory_provenance_file_lost": {
+      "title": "The origin of directory roles is unclear",
+      "description": "The group mapping file is missing or invalid. Open Turn off directory sync to recover."
+    }
+  },
+  "exceptions": {
+    "config_save_failed": {
+      "message": "Tessera could not confirm the saved configuration."
+    },
+    "managed_role_admin": {
+      "message": "A directory-managed role cannot be made an administrator role. Disable synchronization or assign the role manually first."
+    },
+    "directory_sync_failed": {
+      "message": "Tessera could not complete directory synchronization."
+    },
+    "directory_sync_off": {
+      "message": "Directory synchronization is disabled."
+    },
+    "directory_sync_waiting": {
+      "message": "Directory role removals are waiting for approval."
+    },
+    "directory_sync_unapplied": {
+      "message": "The directory changes were saved and are awaiting application."
+    },
+    "directory_sync_provenance": {
+      "message": "Confirm the origin of existing role assignments before synchronizing."
+    },
+    "saved_not_applied": {
+      "message": "The saved settings were not fully applied. Current state: {effective}. {reason}"
+    },
+    "mode_not_reached": {
+      "message": "Tessera could not confirm the requested mode. Current state: {effective}. {reason}"
+    },
+    "policy_missing": {
+      "message": "The saved Tessera rules are missing. Restore the rules or choose Off."
+    },
+    "mapping_invalid": {
+      "message": "The group mapping file is invalid. Use Turn off directory sync to back it up and replace it. This clears your mappings."
+    },
+    "mapping_save_failed": {
+      "message": "Tessera could not confirm the group mapping on disk. Check storage and try again."
     }
   }
 }

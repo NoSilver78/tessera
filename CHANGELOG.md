@@ -7,7 +7,20 @@ Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-29
+
+**Update empfohlen.** Diese Version schließt Lücken beim Entzug von Admin-Rechten, beim Rückweg
+und bei gelöschten Bereichen. Bestehende Rechte bleiben beim Update gleich. Rollen aus Authentik
+sind neu und standardmäßig aus.
+
 ### Hinzugefügt
+
+- **Vorschau und Rollenabgleich mit Authentik.** Verbinde Authentik in den
+  Tessera-Optionen per HTTPS-Discovery-Adresse und API-Token, ordne Gruppen Rollen zu
+  und prüfe Vergaben und Entzüge im Probelauf. Nach dem Einschalten gleicht Tessera
+  die Rollen alle fünf Minuten ab. Im Panel siehst du den Status und offene Freigaben.
+  Das Dienstkonto braucht global `authentik_core.view_user` und `authentik_core.view_group`.
+  Das Token liegt im Integrationseintrag unter `.storage` und in Home-Assistant-Backups.
 - **Automatisches Neukompilieren bei Registry- und Nutzer-Änderungen** (`auto_recompile.py`).
   Eine kompilierte Policy war ein Schnappschuss der Registries zum Compile-Zeitpunkt und blieb bis
   zum nächsten Service-Aufruf, Options-Edit oder Neustart in Kraft. Drei Folgen davon waren
@@ -24,8 +37,9 @@ Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
   (`mutation_lock`, Fail-safe), nur für geladene Einträge in `monitor`/`enforce`.
   Entity-/Device-Updates, die nur Felder ändern, die der Resolver nicht liest (Name, Icon,
   Firmware), lösen nichts aus. Gegen eine Rückkopplung (Tesseras eigene Bindungen feuern
-  `user_updated`) überspringen die Adapter Schreibvorgänge, die nichts ändern würden. Der vom
-  eigenen Write ausgelöste Lauf findet dann nichts zu tun und endet.
+  `user_updated`) überspringen die Adapter Schreibvorgänge, die nichts ändern würden. Der vom eigenen Write ausgelöste Lauf findet
+  bei unverändertem Modell nichts zu tun. Fehlgeschlagene Zielpläne werden mit Verzögerung
+  erneut versucht.
 
   Belegt Ende-zu-Ende gegen echtes HA (Registries, `AuthStore`, Bus, Debouncer):
   `tests/test_auto_recompile_e2e.py` verschiebt ein Türschloss aus dem Kinderzimmer, und das Kind
@@ -39,18 +53,54 @@ Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
   - **Kritisch: Rechte-Cache.** HA cached `User.permissions` aus den Gruppen-Policies. Die neue
     Leerlauf-Prüfung übersprang Bindungen, die sich nicht ändern. Damit fiel auch das Leeren des
     Caches weg, und eine Policy, die sich *in place* änderte (Entität aus der Area entfernt),
-    gewährte bis zum Neustart weiter. Jetzt leert jede übersprungene Bindung und jeder echte
-    Policy-Write den Cache der betroffenen Nutzer. Das feuert kein Event, der Schleifenschutz
+    gewährte bis zum Neustart weiter. Heute verwerfen tatsächliche Policy- und Binding-Änderungen den Cache der betroffenen Nutzer. Das feuert kein Event, der Schleifenschutz
     bleibt.
   - **Hoch: blockierter Plan bei automatischem Recompile.** Ein Linter-Konflikt oder ein
     D9-Veto, unbeaufsichtigt durch eine Registry-Änderung ausgelöst, persistierte `monitor` bei
     weiter gebundenen Gruppen. Jeder spätere Recompile erzeugte dann nur noch eine Vorschau, und
     die Drift fror ein. Jetzt bleibt ein **laufendes** `enforce` beim automatischen Recompile
     `enforce`: Der zuletzt angewandte Stand bleibt, ein Repairs-Hinweis nennt den Block, und die
-    nächste Änderung versucht es erneut. Manuelle Wege (`set_mode`, `tessera.recompile`,
-    Options-Flow) behalten das bisherige Fail-safe-Verhalten.
+    nächste Änderung kann einen neuen Versuch auslösen. Das gilt auch für manuelle Wege.
+    Ein blockierter Erst-Apply kann auf `monitor` fallen.
   - **Mittel: Unload gegen laufenden Recompile.** Das Entladen läuft jetzt unter `mutation_lock`.
-    Ein Recompile mitten im Apply kann Nutzer nicht mehr nach dem Restore erneut binden.
+    Damit wird ein laufender Apply vor einem Restore beim Deaktivieren oder Entfernen abgearbeitet.
+    Beim Neuladen bleiben die angewandten Rechte bestehen.
+
+### Geändert
+
+- **Gewünschter Modus und tatsächlicher Stand.** Dienste und Optionen melden einen Fehler,
+  wenn ihre Änderung gespeichert wurde, aber nicht wirksam ist. Panel und Vorabprüfung zeigen
+  den Stand. Das offene Panel aktualisiert den Status alle 30 Sekunden, solange es sichtbar ist.
+- **Apply und Rückweg.** Ein blockiertes laufendes `enforce` bleibt gewünscht und meldet `stale`.
+  Ein fehlgeschlagener Apply setzt auf seinen vorherigen Stand zurück. Neuladen belässt die
+  Bindungen. Deaktivieren einer geladenen Integration speichert `monitor` und stellt die
+  Bindungen wieder her. Beim Entfernen ist der gewünschte Rückweg `off`.
+- **Admin-Herkunft.** Tessera entzieht nachweislich selbst vergebene Admin-Rechte beim Entzug der
+  Rolle. Native HA-Admin-Rechte bleiben erhalten. Unklare Herkunft wird im Panel gemeldet.
+- **Ausgesetzte Grants.** Gelöschte, umbenannte oder ersetzte Grant-Ziele werden bei der nächsten
+  erfolgreichen Anwendung ausgesetzt. Bei der Migration übernehmen Altgrants zunächst die heutige
+  Objektidentität. Bereits vorher ersetzte Objekte können dabei unerkannt bleiben. Prüfe den
+  Reparaturhinweis zu seit der Einrichtung neu angelegten Zielen.
+- **Vorabprüfung.** `inactive_group_mappings` zählt gespeicherte Zuordnungen ohne Wirkung.
+  `global_read_users` zählt verwaltete Konten mit HA-weitem Leserecht.
+- **Downgrade erst nach bestätigtem `off`.** Ältere Versionen kennen das Runtime-Journal nicht.
+  Warte bei offenem Apply oder Restore auf den Abschluss. Prüfe auf einer ungeprüften HA-Linie
+  zurückgesetzte Rechte nach dem nächsten Neustart. Schalte vorher einen laufenden Abgleich mit
+  Authentik aus.
+
+### Behoben
+
+- **Admin-Rechte nach Rollenentzug.** Verlor ein Konto seine Admin-Rolle in Tessera, konnte das
+  Admin-Recht in Home Assistant bestehen bleiben. Tessera nimmt jetzt zurück, was es selbst
+  vergeben hat. Bei Konten aus älteren Versionen ist die Herkunft unklar. Das Panel meldet sie,
+  und du klärst sie einmalig in der Nutzerverwaltung von Home Assistant.
+- **Rechte an wiederverwendeten Namen.** Ein neu angelegter Bereich mit dem Namen eines
+  gelöschten erbt dessen Freigaben nicht mehr.
+- **Rückweg.** `off` funktioniert auch auf nicht geprüften HA-Linien und mit beschädigten
+  Tessera-Dateien. Ein Abbruch während des Schreibens wird beim nächsten Start aufgelöst.
+
+Upgrade von v0.9.6, Rückweg und Abbrüche sind auf echten Instanzen mit HA 2026.7.0 und 2026.12.3
+geprüft.
 
 ## [0.9.6] — 2026-12-03
 

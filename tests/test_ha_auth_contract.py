@@ -3,8 +3,7 @@
 Tessera's enforce path writes through a small subset of HA's private auth store
 (``AuthStore._groups``, ``AuthStore._data_to_save``, ``models.Group``, and the
 ``permissions`` policy shape). Every other test in this suite exercises that
-path through ``FakeHass``/``FakeGroup`` doubles, which by construction keep
-matching the Protocols in ``auth_adapter`` even after HA changes underneath.
+path through test doubles or verifies the result of a transaction.
 
 These tests close that blind spot: they assert the same subset against whatever
 Home Assistant is actually installed, so a breaking upstream change surfaces as
@@ -15,6 +14,7 @@ box. See docs/MAINTENANCE.md for the validation workflow.
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 
 import pytest
 from custom_components.tessera.auth_adapter import (
@@ -69,7 +69,7 @@ def test_installed_ha_line_is_validated() -> None:
 
 
 def test_installed_auth_store_exposes_the_internals_tessera_writes_through() -> None:
-    """The private auth-store subset behind ``AuthStoreLike`` still exists."""
+    """The private auth-store subset used by the native writer still exists."""
     from homeassistant.auth.auth_store import AuthStore
 
     assert callable(getattr(AuthStore, "async_get_groups", None))
@@ -113,3 +113,67 @@ def test_installed_permissions_accept_tesseras_allow_only_policy_shape() -> None
 
     assert permissions.check_entity("light.kitchen", "read") is True
     assert permissions.check_entity("light.hallway", "read") is False
+
+
+@pytest.fixture
+async def isolated_hass(tmp_path: Path):
+    """Provide a bare Home Assistant with real storage in the test directory.
+
+    The contract job installs each HA line without the pytest plugin, so this
+    must not use the plugin's ``hass`` fixture.
+    """
+    from homeassistant.auth import auth_manager_from_config
+    from homeassistant.config_entries import ConfigEntries
+    from homeassistant.core import HomeAssistant, async_get_hass_or_none
+    from homeassistant.helpers import device_registry, entity_registry
+
+    assert async_get_hass_or_none() is None
+    hass = HomeAssistant(str(tmp_path))
+    (tmp_path / ".storage").mkdir()
+    # The auth store resolves the registries while loading, and these wait for
+    # the config entries from 2026.11 on.
+    hass.config_entries = ConfigEntries(hass, {})
+    await hass.config_entries.async_initialize()
+    for registry in (device_registry, entity_registry):
+        if setup := getattr(registry, "async_setup", None):
+            setup(hass)
+        await registry.async_load(hass)
+    hass.auth = await auth_manager_from_config(hass, [], [])
+    yield hass
+    await hass.async_stop(force=True)
+
+
+async def test_installed_auth_storage_can_be_confirmed_and_reopened(
+    isolated_hass,
+) -> None:
+    """Exercise all Store constructor options used for auth readback."""
+    from custom_components.tessera.native_writer import NativeWriter
+    from homeassistant.auth.auth_store import AuthStore
+    from homeassistant.helpers.storage import Store
+
+    hass = isolated_hass
+    user = await hass.auth.async_create_user("member", group_ids=["system-users"])
+    auth = hass.auth._store
+    store = auth._store
+    for attribute in (
+        "key",
+        "version",
+        "minor_version",
+        "path",
+    ):
+        assert hasattr(store, attribute), f"Auth Store lost {attribute}"
+    expected_options = {
+        "minor_version",
+        "read_only",
+    }
+    parameters = inspect.signature(Store).parameters
+    assert expected_options <= parameters.keys()
+    assert inspect.iscoroutinefunction(Store.async_load)
+    assert inspect.iscoroutinefunction(Store.async_save)
+
+    assert await NativeWriter(hass).flush_confirmed()
+    reloaded = AuthStore(hass)
+    await reloaded.async_load()
+    user_on_disk = await reloaded.async_get_user(user.id)
+    assert user_on_disk is not None
+    assert [group.id for group in user_on_disk.groups] == ["system-users"]

@@ -16,59 +16,89 @@ from typing import TYPE_CHECKING, Any, cast
 from homeassistant.components.frontend import async_remove_panel
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.panel_custom import async_register_panel
-from homeassistant.core import SupportsResponse
+from homeassistant.core import CoreState, HomeAssistant, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.start import async_at_started
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
+from homeassistant.util.json import JsonObjectType
 
 from . import websocket as tessera_websocket
-from ._user_helpers import _is_unmanaged_user, _user_group_ids
+from ._user_helpers import _is_unmanaged_user
 from ._vol import vol
-from .auth_adapter import (
-    TESSERA_GROUP_PREFIX,
-    AuthPolicyStoreAdapter,
-    HassAuthLike,
-    RecoveryController,
-    UserBindingAdapter,
-)
 from .auto_recompile import async_setup_auto_recompile
 from .compiler import compile_policies
 from .config_flow import (
     set_floor_grant,
     set_label_grant,
-    set_mode,
     set_user_membership,
+    status_placeholders,
 )
-from .const import DOMAIN, MODE_ENFORCE, MODE_MONITOR, MODE_OFF, MODES
+from .const import DOMAIN, MODE_OFF, MODES
+from .controller import (
+    Effective,
+    EntryStatus,
+    Trigger,
+    _target,
+    async_restore_removed_entry,
+    count_global_read_users,
+    get_controller,
+    mode_applied,
+)
 from .d9_gate import compute_component_ack_target, evaluate_d9_gate
+from .directory.store import DirectoryMapping, DirectoryStore, MappingError
+from .directory.sync import (
+    DirectorySync,
+    SyncError,
+    directory_status,
+    withdraw_directory_roles,
+)
 from .linter import lint_cross_role
-from .mode_manager import apply_enforce_plan, compute_enforce_plan
-from .monitor import compile_current, lint_current_preview, log_monitor_preview
+from .mode_manager import compute_enforce_plan
 from .resolver import AreaEntityResolver
-from .restore import async_restore_to_pre_install
+from .restore_run import RecoveryWriter
+from .runtime_state import Mode
 from .schema import (
     D9AckData,
     TesseraConfigData,
     TesseraPolicyData,
     TesseraSchemaError,
+    default_config_data,
+    default_policy_data,
     validate_config_data,
     validate_policy_data,
 )
-from .state import (
-    TesseraStateData,
-    decide_startup_recovery,
-    snapshot_from_state_data,
+from .store import (
+    REPAIR_STORAGE_REPLACED,
+    ConfigSaveFailed,
+    StoredModelSchemaError,
+    TesseraStore,
+    async_load_editable_policy,
+    async_policy_missing,
+    mutation_lock,
 )
-from .store import TesseraStore, mutation_lock
+from .targets import (
+    GRANT_FIELDS,
+    EffectivePolicy,
+    Kind,
+    async_load_effective_policy,
+    clear_grants_review,
+    clear_suspended,
+    read_markers,
+    stamp_import,
+)
+from .write_plan import PlanRefused, plan_apply
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
-    from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse
+    from homeassistant.core import ServiceCall, ServiceResponse
 
 LOGGER = logging.getLogger(__name__)
 SERVICE_RECOMPILE = "recompile"
+SERVICE_SYNC_DIRECTORY = "sync_directory"
 SERVICE_ACK_COMPONENT = "acknowledge_component"
 SERVICE_REVOKE_COMPONENT_ACK = "revoke_component_ack"
 SERVICE_COMPONENT_SCHEMA = vol.Schema({vol.Required("domain"): cv.string})
@@ -97,6 +127,7 @@ SERVICE_SET_LABEL_GRANT_SCHEMA = vol.Schema(
         vol.Required("control"): cv.boolean,
     }
 )
+SERVICE_CLEAR_SUSPENDED_GRANTS = "clear_suspended_grants"
 SERVICE_IMPORT = "import"
 SERVICE_IMPORT_SCHEMA = vol.Schema(
     {
@@ -121,6 +152,7 @@ DATA_PANEL_REGISTERED = "__panel_registered"
 DATA_MEMBERSHIP_SERVICE_REGISTERED = "__membership_service_registered"
 DATA_FLOOR_GRANT_SERVICE_REGISTERED = "__floor_grant_service_registered"
 DATA_LABEL_GRANT_SERVICE_REGISTERED = "__label_grant_service_registered"
+DATA_CLEAR_SUSPENDED_GRANTS_REGISTERED = "__clear_suspended_grants_registered"
 DATA_IMPORT_SERVICE_REGISTERED = "__import_service_registered"
 DATA_PREFLIGHT_SERVICE_REGISTERED = "__preflight_service_registered"
 DATA_SET_MODE_SERVICE_REGISTERED = "__set_mode_service_registered"
@@ -128,9 +160,6 @@ PANEL_URL_PATH = "tessera"
 PANEL_WEBCOMPONENT = "tessera-matrix-panel"
 PANEL_STATIC_URL = "/tessera_static/tessera-panel.js"
 PANEL_STATIC_DIR = Path(__file__).parent / "static"
-REPAIR_ENFORCE_FAIL_SAFE = "enforce_fail_safe"
-REPAIR_ENFORCE_BLOCK_PENDING = "enforce_block_pending"
-REPAIR_RESTORE_FAIL_SAFE = "restore_fail_safe"
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -144,73 +173,96 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ``True`` once setup succeeds.
     """
     domain_data = _domain_data(hass)
-    domain_data[entry.entry_id] = {"store": TesseraStore(hass)}
+    entry_data: dict[str, Any] = {"store": TesseraStore(hass), "config_entry": entry}
+    domain_data[entry.entry_id] = entry_data
     _register_recompile_service(hass)
     _register_ack_services(hass)
     _register_membership_service(hass)
     _register_floor_grant_service(hass)
     _register_label_grant_service(hass)
     _register_import_service(hass)
+    _register_clear_suspended_grants_service(hass)
     _register_preflight_service(hass)
     _register_set_mode_service(hass)
+    if isinstance(hass, HomeAssistant):
+        entry_data["directory_sync"] = DirectorySync(hass, entry, entry_data)
+        _register_directory_service(hass)
     _register_websocket_api(hass)
     await _async_register_matrix_panel(hass)
-    recovered = await _startup_recovery_safely(
-        hass, entry.entry_id, domain_data[entry.entry_id]
-    )
-    if recovered:
-        await _compile_for_mode_safely(
-            hass, entry.entry_id, domain_data[entry.entry_id]
-        )
     # A partial of the coroutine function, not a lambda: HA's Debouncer
     # classifies its job by the callable, and a lambda returning a coroutine is
     # run as a plain executor job whose coroutine is never awaited.
     async_setup_auto_recompile(
-        hass, entry.async_on_unload, partial(_auto_recompile, hass, entry.entry_id)
+        hass,
+        entry.async_on_unload,
+        partial(_auto_recompile, hass, entry.entry_id),
+        state_targets=lambda: entry_data.get("state_grant_targets", frozenset()),
     )
+    async with mutation_lock(hass):
+        if hass.state in (CoreState.not_running, CoreState.starting):
+
+            async def _after_start(_hass: HomeAssistant) -> None:
+                await _auto_recompile(_hass, entry.entry_id, after_start=True)
+
+            entry.async_on_unload(async_at_started(hass, _after_start))
+        await _compile_for_mode_safely(
+            hass, entry.entry_id, entry_data, trigger="startup"
+        )
+        if isinstance(job := entry_data.get("directory_sync"), DirectorySync):
+            await job.async_load_status()
+    if isinstance(job, DirectorySync):
+        job.async_start()
     return True
 
 
-async def _auto_recompile(hass: HomeAssistant, entry_id: str) -> None:
+async def _auto_recompile(
+    hass: HomeAssistant, entry_id: str, *, after_start: bool = False
+) -> None:
     """Recompile one entry after a registry or user change (debounced caller).
 
-    Runs under ``mutation_lock`` like every other mode-handling path. Only a
-    live ``monitor``/``enforce`` entry recompiles; ``off`` has nothing to keep
-    in sync, and an entry unloaded meanwhile is left alone.
+    Runs under ``mutation_lock`` like every other mode-handling path. A loaded
+    entry can recompile while the desired mode is still unknown.
     """
     async with mutation_lock(hass):
         entry_data = _domain_data(hass).get(entry_id)
         if not isinstance(entry_data, dict):
             return
-        if entry_data.get("mode") not in (MODE_MONITOR, MODE_ENFORCE):
+        if not after_start and entry_data.get("mode") == MODE_OFF:
             return
-        await _compile_for_mode_safely(
-            hass, entry_id, entry_data, keep_enforce_on_block=True
-        )
+        await _compile_for_mode_safely(hass, entry_id, entry_data, trigger="auto")
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload a config entry.
-
-    If the entry is leaving enforce mode, restore native policies before
-    tearing down Tessera's in-memory entry data.
-
-    Args:
-        hass: The Home Assistant instance.
-        entry: The config entry being unloaded.
-
-    Returns:
-        ``True`` once unload succeeds.
-    """
+    """Stop entry callbacks and restore access when the entry is disabled."""
     domain_data = _domain_data(hass)
-    # Under the same lock as every mode-handling path: an automatic recompile
-    # that is mid-apply finishes first, so it cannot re-bind users after this
-    # restore. Once the bucket is gone, a pending one finds nothing to do.
+    await _stop_directory(domain_data.get(entry.entry_id))
     async with mutation_lock(hass):
         entry_data = domain_data.get(entry.entry_id)
         if isinstance(entry_data, dict):
-            await _restore_on_enforce_exit_safely(hass, entry.entry_id, entry_data)
+            controller = get_controller(hass, entry.entry_id, entry_data)
+            if entry.disabled_by is not None:
+                status = await controller.set_mode("monitor")
+                if not mode_applied(status, "monitor"):
+                    controller.lifecycle_restore_failed(status["reason"])
+                    if (status["effective"], status["reason"]) != (
+                        "restore_pending",
+                        "restart_required",
+                    ):
+                        raise await _status_error(
+                            hass,
+                            "mode_not_reached",
+                            status["effective"],
+                            status["reason"],
+                        )
+            await controller.shutdown()
         domain_data.pop(entry.entry_id, None)
+    _remove_idle_entry_services(hass, domain_data)
+    return True
+
+
+def _remove_idle_entry_services(
+    hass: HomeAssistant, domain_data: dict[str, Any]
+) -> None:
     if not _has_loaded_entries(domain_data):
         if domain_data.pop(DATA_PANEL_REGISTERED, None) is True:
             async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
@@ -221,29 +273,146 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.services.async_remove(DOMAIN, SERVICE_SET_FLOOR_GRANT)
         hass.services.async_remove(DOMAIN, SERVICE_SET_LABEL_GRANT)
         hass.services.async_remove(DOMAIN, SERVICE_IMPORT)
+        hass.services.async_remove(DOMAIN, SERVICE_CLEAR_SUSPENDED_GRANTS)
         hass.services.async_remove(DOMAIN, SERVICE_PREFLIGHT)
         hass.services.async_remove(DOMAIN, SERVICE_SET_MODE)
+        if domain_data.pop("__directory_service_registered", None):
+            hass.services.async_remove(DOMAIN, SERVICE_SYNC_DIRECTORY)
         domain_data.pop(DATA_SERVICE_REGISTERED, None)
         domain_data.pop(DATA_ACK_SERVICES_REGISTERED, None)
         domain_data.pop(DATA_MEMBERSHIP_SERVICE_REGISTERED, None)
         domain_data.pop(DATA_FLOOR_GRANT_SERVICE_REGISTERED, None)
         domain_data.pop(DATA_LABEL_GRANT_SERVICE_REGISTERED, None)
         domain_data.pop(DATA_IMPORT_SERVICE_REGISTERED, None)
+        domain_data.pop(DATA_CLEAR_SUSPENDED_GRANTS_REGISTERED, None)
         domain_data.pop(DATA_PREFLIGHT_SERVICE_REGISTERED, None)
         domain_data.pop(DATA_SET_MODE_SERVICE_REGISTERED, None)
-    return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Restore native access before removing directory roles and metadata."""
+    await _stop_directory(_domain_data(hass).get(entry.entry_id))
+    async with mutation_lock(hass):
+        domain_data = _domain_data(hass)
+        entry_data = domain_data.pop(entry.entry_id, None)
+        if isinstance(entry_data, dict):
+            # HA removes an entry even when unloading it failed. A queued
+            # recompile from that entry must not rebind anyone after removal.
+            await get_controller(hass, entry.entry_id, entry_data).shutdown()
+            _remove_idle_entry_services(hass, domain_data)
+        clear_grants_review(hass, entry.entry_id)
+        try:
+            result = await async_restore_removed_entry(hass, entry.entry_id)
+            if result.status != "restored" and (result.status, result.reason) != (
+                "pending",
+                "restart_required",
+            ):
+                raise await _status_error(
+                    hass,
+                    "mode_not_reached",
+                    "restore_pending" if result.status == "pending" else "unknown",
+                    result.reason,
+                )
+        except Exception:
+            # Preserve S2 cleanup after a failed restore if there is no
+            # directory-owned membership to account for during recovery.
+            try:
+                await _remove_directory(hass, restored=False)
+            except (HomeAssistantError, OSError, ValueError):
+                LOGGER.warning("Tessera directory cleanup could not be confirmed")
+            raise
+        await _remove_directory(hass, restored=True)
+
+
+async def _remove_directory(hass: HomeAssistant, *, restored: bool) -> None:
+    store = TesseraStore(hass)
+    config = await store.async_load_config()
+    if config["membership"].get("managed"):
+        if not restored:
+            return
+        next_config = withdraw_directory_roles(config, withdraw=True)
+        if not await store.async_save_config_confirmed(next_config):
+            raise ConfigSaveFailed
+    await DirectoryStore(hass).async_remove()
+
+
+async def _stop_directory(entry_data: object) -> None:
+    if isinstance(entry_data, dict) and isinstance(
+        job := entry_data.get("directory_sync"), DirectorySync
+    ):
+        await job.async_stop()
+
+
+def _register_directory_service(hass: HomeAssistant) -> None:
+    domain_data = _domain_data(hass)
+    if domain_data.get("__directory_service_registered"):
+        return
+
+    async def handle(_call: ServiceCall) -> None:
+        jobs = [
+            data["directory_sync"]
+            for data in domain_data.values()
+            if isinstance(data, dict)
+            and isinstance(data.get("directory_sync"), DirectorySync)
+        ]
+        if not jobs:
+            raise HomeAssistantError(
+                "directory_sync_failed",
+                translation_domain=DOMAIN,
+                translation_key="directory_sync_failed",
+            )
+        for job in jobs:
+            try:
+                status = await job.async_sync()
+            except SyncError:
+                status = {"state": "error"}
+            if status["state"] not in ("ok", "never"):
+                key = {
+                    "off": "directory_sync_off",
+                    "waiting_approval": "directory_sync_waiting",
+                    "saved_not_applied": "directory_sync_unapplied",
+                    "provenance_lost": "directory_sync_provenance",
+                }.get(status["state"], "directory_sync_failed")
+                raise HomeAssistantError(
+                    key, translation_domain=DOMAIN, translation_key=key
+                )
+
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_SYNC_DIRECTORY, handle, schema=vol.Schema({})
+    )
+    domain_data["__directory_service_registered"] = True
+
+
+async def _report_unapplied(
+    hass: HomeAssistant, statuses: list[EntryStatus], *, mode: Mode | None = None
+) -> None:
+    """Report the first unapplied result after every entry has been processed."""
+    for status in statuses:
+        if not mode_applied(
+            status, mode if mode is not None else status["desired_mode"]
+        ):
+            raise await _status_error(
+                hass,
+                "mode_not_reached" if mode is not None else "saved_not_applied",
+                status["effective"],
+                status["reason"],
+            )
+
+
+async def _status_error(
+    hass: HomeAssistant, key: str, effective: Effective, reason: str | None
+) -> HomeAssistantError:
+    placeholders = await status_placeholders(hass, effective, reason)
+    return HomeAssistantError(
+        f"{placeholders['effective']}. {placeholders['reason']}",
+        translation_domain=DOMAIN,
+        translation_key=key,
+        translation_placeholders=placeholders,
+    )
 
 
 def _register_recompile_service(hass: HomeAssistant) -> None:
-    """Register the admin-only recompile service once per HA instance.
-
-    ``tessera.recompile`` re-applies the current policy for every loaded entry.
-    In ``enforce`` that drives the native apply path (it writes the auth store),
-    and a blocked plan falls safe to ``monitor`` — i.e. it can take the instance
-    out of enforcement. That is a state-changing, auth-touching path, so it is
-    gated through HA's ``async_register_admin_service`` like every other
-    mutating Tessera service.
-    """
+    """Register the admin-only recompile service once per HA instance."""
     domain_data = _domain_data(hass)
     if domain_data.get(DATA_SERVICE_REGISTERED) is True:
         return
@@ -251,59 +420,42 @@ def _register_recompile_service(hass: HomeAssistant) -> None:
     async def _handle_recompile(call: ServiceCall) -> None:
         """Recompile every loaded Tessera entry for its current mode.
 
-        In off/monitor this rebuilds the read-only projection only; in enforce it
-        re-applies the native auth bindings (writes the auth store), like setup.
+        The controller also recovers pending work before reconciling the mode.
         """
         del call  # parameterless service; the call carries no Tessera input
         # Same lock as every other mode-changing path: without it a recompile
         # that read ``enforce`` could finish applying *after* a concurrent
         # ``set_mode off`` had restored, leaving native auth enforced behind a
         # config that says off.
+        statuses: list[EntryStatus] = []
         async with mutation_lock(hass):
             for key, entry_data in list(_domain_data(hass).items()):
                 if key == DATA_SERVICE_REGISTERED or not isinstance(entry_data, dict):
                     continue
-                await _compile_for_mode_safely(hass, key, entry_data)
+                statuses.append(await _compile_for_mode_safely(hass, key, entry_data))
+        await _report_unapplied(hass, statuses)
 
     async_register_admin_service(hass, DOMAIN, SERVICE_RECOMPILE, _handle_recompile)
     domain_data[DATA_SERVICE_REGISTERED] = True
 
 
 def _register_set_mode_service(hass: HomeAssistant) -> None:
-    """Register the admin-only mode-switch service once per HA instance.
-
-    ``tessera.set_mode`` sets the operating mode (``off``/``monitor``/``enforce``)
-    and routes through the same guarded ``_compile_for_mode_safely`` path as the
-    options flow: entering ``enforce`` computes, journals, applies and clears
-    through the native-auth adapters; leaving ``enforce`` restores the immutable
-    pre-install snapshot; every failure falls safe to monitor. It is the
-    service-level twin of the options-flow ``set_mode`` step (which is shadowed by
-    the matrix config panel), so the enforcement switch stays reachable from
-    ``ha_call_service`` and Developer Tools. Admin-only — only administrators may
-    change the enforcement mode.
-    """
+    """Register the admin-only mode-switch service once per HA instance."""
     domain_data = _domain_data(hass)
     if domain_data.get(DATA_SET_MODE_SERVICE_REGISTERED) is True:
         return
 
     async def _handle_set_mode(call: ServiceCall) -> None:
-        mode = cast(str, call.data["mode"])
+        mode = cast(Mode, call.data["mode"])
+        statuses: list[EntryStatus] = []
         async with mutation_lock(hass):
-            prepared: list[
-                tuple[str, dict[str, Any], TesseraStore, TesseraConfigData]
-            ] = []
             for key, entry_data in list(_domain_data(hass).items()):
                 if not isinstance(entry_data, dict):
                     continue
-                store = cast(TesseraStore, entry_data["store"])
-                config = await store.async_load_config()
-                next_config = set_mode(config, mode)
-                prepared.append((key, entry_data, store, next_config))
-
-            for key, entry_data, store, next_config in prepared:
-                await store.async_save_config(next_config)
-                await _compile_for_mode_safely(hass, key, entry_data)
-                LOGGER.warning("Tessera mode set: mode=%s", mode)
+                statuses.append(
+                    await get_controller(hass, key, entry_data).set_mode(mode)
+                )
+        await _report_unapplied(hass, statuses, mode=mode)
 
     async_register_admin_service(
         hass,
@@ -343,13 +495,9 @@ def _register_ack_services(hass: HomeAssistant) -> None:
             "content_hash": target["content_hash"],
             "accepted_at": accepted_at,
         }
-        # Tessera runs single-entry in practice; the loop applies the ack to
-        # every loaded entry (an ack is a global "trust this component"). The
-        # per-entry load->save->recompile is fail-safe by direction: a save
-        # error propagates to the admin, and any entry not yet acked simply
-        # stays MORE restrictive (its veto still blocks enforce). No native auth
-        # is half-written — recompile is fail-safe-to-monitor with its own
-        # rollback.
+        # The acknowledgement is saved for every entry. Report any unapplied
+        # result after all entries have had a chance to reconcile their mode.
+        statuses: list[EntryStatus] = []
         async with mutation_lock(hass):
             for key, entry_data in list(_domain_data(hass).items()):
                 if not isinstance(entry_data, dict):
@@ -358,15 +506,17 @@ def _register_ack_services(hass: HomeAssistant) -> None:
                 config = await store.async_load_config()
                 config["d9_acks"] = {**config["d9_acks"], domain: ack}
                 await store.async_save_config(config)
-                await _compile_for_mode_safely(hass, key, entry_data)
+                statuses.append(await _compile_for_mode_safely(hass, key, entry_data))
                 LOGGER.warning(
                     "Tessera D9 component ack recorded: domain=%s version=%s",
                     domain,
                     target["version"],
                 )
+        await _report_unapplied(hass, statuses)
 
     async def _handle_revoke(call: ServiceCall) -> None:
         domain = str(call.data["domain"])
+        statuses: list[EntryStatus] = []
         async with mutation_lock(hass):
             for key, entry_data in list(_domain_data(hass).items()):
                 if not isinstance(entry_data, dict):
@@ -380,12 +530,13 @@ def _register_ack_services(hass: HomeAssistant) -> None:
                     if ack_domain != domain
                 }
                 await store.async_save_config(config)
-                await _compile_for_mode_safely(hass, key, entry_data)
+                statuses.append(await _compile_for_mode_safely(hass, key, entry_data))
                 LOGGER.warning(
                     "Tessera D9 component ack revoked: domain=%s version=%s",
                     domain,
                     revoked_ack.get("version") if revoked_ack is not None else None,
                 )
+        await _report_unapplied(hass, statuses)
 
     async_register_admin_service(
         hass,
@@ -419,6 +570,7 @@ def _register_membership_service(hass: HomeAssistant) -> None:
             tuple[str, dict[str, Any], TesseraStore, TesseraConfigData]
         ]
         prepared_configs = []
+        statuses: list[EntryStatus] = []
         async with mutation_lock(hass):
             for key, entry_data in list(_domain_data(hass).items()):
                 if not isinstance(entry_data, dict):
@@ -429,13 +581,19 @@ def _register_membership_service(hass: HomeAssistant) -> None:
                 prepared_configs.append((key, entry_data, store, next_config))
 
             for key, entry_data, store, next_config in prepared_configs:
-                await store.async_save_config(next_config)
-                await _compile_for_mode_safely(hass, key, entry_data)
+                if not await store.async_save_config_confirmed(next_config):
+                    if isinstance(
+                        job := entry_data.get("directory_sync"), DirectorySync
+                    ):
+                        job.async_mark_apply_pending()
+                    raise ConfigSaveFailed
+                statuses.append(await _compile_for_mode_safely(hass, key, entry_data))
                 LOGGER.warning(
                     "Tessera user membership updated: user_id=%s role_ids=%s",
                     user_id,
                     sorted(set(role_ids)),
                 )
+        await _report_unapplied(hass, statuses)
 
     async_register_admin_service(
         hass,
@@ -464,13 +622,15 @@ def _register_floor_grant_service(hass: HomeAssistant) -> None:
             tuple[str, dict[str, Any], TesseraStore, TesseraPolicyData]
         ]
         prepared_policies = []
+        statuses: list[EntryStatus] = []
         async with mutation_lock(hass):
+            markers = read_markers(hass)
             for key, entry_data in list(_domain_data(hass).items()):
                 if not isinstance(entry_data, dict):
                     continue
                 store = cast(TesseraStore, entry_data["store"])
                 config = await store.async_load_config()
-                policy = await store.async_load_policy()
+                policy = await async_load_editable_policy(store)
                 next_policy = set_floor_grant(
                     config,
                     policy,
@@ -478,12 +638,14 @@ def _register_floor_grant_service(hass: HomeAssistant) -> None:
                     role_id=role_id,
                     read=read,
                     control=control,
+                    markers=markers,
                 )
                 prepared_policies.append((key, entry_data, store, next_policy))
 
             for key, entry_data, store, next_policy in prepared_policies:
                 await store.async_save_policy(next_policy)
-                await _compile_for_mode_safely(hass, key, entry_data)
+                statuses.append(await _compile_for_mode_safely(hass, key, entry_data))
+                clear_grants_review(hass, key)
                 LOGGER.warning(
                     "Tessera floor grant updated: "
                     "floor_id=%s role_id=%s read=%s control=%s",
@@ -492,6 +654,7 @@ def _register_floor_grant_service(hass: HomeAssistant) -> None:
                     read,
                     control,
                 )
+        await _report_unapplied(hass, statuses)
 
     async_register_admin_service(
         hass,
@@ -520,13 +683,15 @@ def _register_label_grant_service(hass: HomeAssistant) -> None:
             tuple[str, dict[str, Any], TesseraStore, TesseraPolicyData]
         ]
         prepared_policies = []
+        statuses: list[EntryStatus] = []
         async with mutation_lock(hass):
+            markers = read_markers(hass)
             for key, entry_data in list(_domain_data(hass).items()):
                 if not isinstance(entry_data, dict):
                     continue
                 store = cast(TesseraStore, entry_data["store"])
                 config = await store.async_load_config()
-                policy = await store.async_load_policy()
+                policy = await async_load_editable_policy(store)
                 next_policy = set_label_grant(
                     config,
                     policy,
@@ -534,12 +699,14 @@ def _register_label_grant_service(hass: HomeAssistant) -> None:
                     role_id=role_id,
                     read=read,
                     control=control,
+                    markers=markers,
                 )
                 prepared_policies.append((key, entry_data, store, next_policy))
 
             for key, entry_data, store, next_policy in prepared_policies:
                 await store.async_save_policy(next_policy)
-                await _compile_for_mode_safely(hass, key, entry_data)
+                statuses.append(await _compile_for_mode_safely(hass, key, entry_data))
+                clear_grants_review(hass, key)
                 LOGGER.warning(
                     "Tessera label grant updated: "
                     "label_id=%s role_id=%s read=%s control=%s",
@@ -548,6 +715,7 @@ def _register_label_grant_service(hass: HomeAssistant) -> None:
                     read,
                     control,
                 )
+        await _report_unapplied(hass, statuses)
 
     async_register_admin_service(
         hass,
@@ -559,6 +727,39 @@ def _register_label_grant_service(hass: HomeAssistant) -> None:
     domain_data[DATA_LABEL_GRANT_SERVICE_REGISTERED] = True
 
 
+def _register_clear_suspended_grants_service(hass: HomeAssistant) -> None:
+    """Register the admin-only service for deleting suspended grant rows."""
+    domain_data = _domain_data(hass)
+    if domain_data.get(DATA_CLEAR_SUSPENDED_GRANTS_REGISTERED) is True:
+        return
+
+    async def _handle_clear_suspended_grants(_call: ServiceCall) -> None:
+        statuses: list[EntryStatus] = []
+        async with mutation_lock(hass):
+            for entry_id, entry_data in list(domain_data.items()):
+                if not isinstance(entry_data, dict):
+                    continue
+                store = cast(TesseraStore, entry_data["store"])
+                stored = await async_load_editable_policy(store)
+                updated, removed = clear_suspended(stored, read_markers(hass))
+                if removed:
+                    await store.async_save_policy(updated)
+                statuses.append(
+                    await _compile_for_mode_safely(hass, entry_id, entry_data)
+                )
+                clear_grants_review(hass, entry_id)
+        await _report_unapplied(hass, statuses)
+
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_CLEAR_SUSPENDED_GRANTS,
+        _handle_clear_suspended_grants,
+        schema=vol.Schema({}),
+    )
+    domain_data[DATA_CLEAR_SUSPENDED_GRANTS_REGISTERED] = True
+
+
 def _register_import_service(hass: HomeAssistant) -> None:
     """Register the admin-only declarative model-import service once per instance.
 
@@ -566,7 +767,7 @@ def _register_import_service(hass: HomeAssistant) -> None:
     surface substitute while role/floor/membership editors are not yet in the
     panel/options-flow. Each PROVIDED dimension REPLACES that dimension
     declaratively; omitted dimensions are preserved. Operational fields (``mode``,
-    ``membership.by_group``, ``d9_acks``, ``staging``) are ALWAYS preserved —
+    ``membership.by_group``, ``d9_acks``, staging flags) are preserved —
     import provisions the *model*, never the enforcement switch. It is fail-closed
     (schema + role-reference validation over ALL entries before the first save)
     and routes through the same guarded ``_compile_for_mode_safely`` path.
@@ -576,8 +777,18 @@ def _register_import_service(hass: HomeAssistant) -> None:
         return
 
     async def _handle_import(call: ServiceCall) -> None:
+        try:
+            await _import(call)
+        except MappingError as err:
+            raise HomeAssistantError(
+                err.code, translation_domain=DOMAIN, translation_key=err.code
+            ) from None
+
+    async def _import(call: ServiceCall) -> None:
         payload: Mapping[str, Any] = call.data
+        statuses: list[EntryStatus] = []
         async with mutation_lock(hass):
+            backups: list[tuple[TesseraStore, StoredModelSchemaError]] = []
             prepared: list[
                 tuple[
                     str,
@@ -585,24 +796,79 @@ def _register_import_service(hass: HomeAssistant) -> None:
                     TesseraStore,
                     TesseraConfigData,
                     TesseraPolicyData,
+                    DirectoryMapping | None,
+                    DirectoryMapping | None,
                 ]
             ]
             prepared = []
+            kinds = [kind for kind, field in GRANT_FIELDS.items() if field in payload]
+            markers = read_markers(hass) if kinds else None
             for key, entry_data in list(_domain_data(hass).items()):
                 if not isinstance(entry_data, dict):
                     continue
                 store = cast(TesseraStore, entry_data["store"])
-                config = await store.async_load_config()
-                policy = await store.async_load_policy()
-                next_config = _import_into_config(config, payload)
-                next_policy = _import_into_policy(policy, payload)
+                try:
+                    config = await store.async_load_config()
+                except StoredModelSchemaError as err:
+                    backups.append((store, err))
+                    config = default_config_data()
+                try:
+                    policy = await store.async_load_policy()
+                except StoredModelSchemaError as err:
+                    backups.append((store, err))
+                    policy = default_policy_data()
+                next_config, next_policy = _import_model(config, policy, payload)
+                old_roles, new_roles = set(config["roles"]), set(next_config["roles"])
+                removed, added = old_roles - new_roles, new_roles - old_roles
                 _assert_import_roles_resolve(next_config, next_policy)
-                prepared.append((key, entry_data, store, next_config, next_policy))
+                if markers is not None:
+                    next_policy = stamp_import(next_policy, kinds, markers)
+                before, after = None, None
+                if isinstance(hass, HomeAssistant) and (removed or added):
+                    mapping = await DirectoryStore(hass).async_load()
+                    if mapping is not None:
+                        without_added = mapping.without_roles(added)
+                        without_removed = without_added.without_roles(removed)
+                        before = without_added if without_added != mapping else None
+                        after = (
+                            without_removed
+                            if without_removed != without_added
+                            else None
+                        )
+                prepared.append(
+                    (key, entry_data, store, next_config, next_policy, before, after)
+                )
 
-            for key, entry_data, store, next_config, next_policy in prepared:
-                await store.async_save_config(next_config)
-                await store.async_save_policy(next_policy)
-                await _compile_for_mode_safely(hass, key, entry_data)
+            for store, error in backups:
+                await store.async_backup_invalid_model(error)
+            for (
+                key,
+                entry_data,
+                store,
+                next_config,
+                next_policy,
+                before,
+                after,
+            ) in prepared:
+                if before is not None:
+                    await DirectoryStore(hass).async_save(before)
+                try:
+                    if not await store.async_save_config_confirmed(next_config):
+                        raise ConfigSaveFailed
+                    await store.async_save_policy(next_policy)
+                    if after is not None:
+                        await DirectoryStore(hass).async_save(after)
+                except (HomeAssistantError, OSError, ValueError, RuntimeError):
+                    if isinstance(
+                        job := entry_data.get("directory_sync"), DirectorySync
+                    ):
+                        job.async_mark_apply_pending()
+                    raise
+                if (before is not None or after is not None) and isinstance(
+                    job := entry_data.get("directory_sync"), DirectorySync
+                ):
+                    job.async_request()
+                statuses.append(await _compile_for_mode_safely(hass, key, entry_data))
                 LOGGER.warning(
                     "Tessera model imported: roles=%d memberships=%d area_grants=%d "
                     "floor_grants=%d label_grants=%d entity_overrides=%d",
@@ -613,6 +879,9 @@ def _register_import_service(hass: HomeAssistant) -> None:
                     sum(len(m) for m in next_policy["label_grants"].values()),
                     sum(len(m) for m in next_policy["entity_overrides"].values()),
                 )
+            await _report_unapplied(hass, statuses)
+            if statuses and (registry := hass.data.get(ir.DATA_REGISTRY)) is not None:
+                registry.async_delete(DOMAIN, REPAIR_STORAGE_REPLACED)
 
     async_register_admin_service(
         hass,
@@ -624,16 +893,59 @@ def _register_import_service(hass: HomeAssistant) -> None:
     domain_data[DATA_IMPORT_SERVICE_REGISTERED] = True
 
 
-def _import_into_config(
-    config: TesseraConfigData, payload: Mapping[str, Any]
-) -> TesseraConfigData:
-    """Return config with provided model dimensions replaced (declarative)."""
+def _import_model(
+    config: TesseraConfigData, policy: TesseraPolicyData, payload: Mapping[str, Any]
+) -> tuple[TesseraConfigData, TesseraPolicyData]:
+    """Replace supplied dimensions and drop only directory-owned role assignments."""
     next_config = validate_config_data(config)
+    membership = next_config["membership"]
     if "roles" in payload:
-        next_config["roles"] = payload["roles"]
+        proposed = validate_config_data({**next_config, "roles": payload["roles"]})
+        promoted = {
+            role
+            for role, details in proposed["roles"].items()
+            if details.get("is_admin")
+            and not config["roles"].get(role, {}).get("is_admin")
+        }
+        if any(
+            promoted.intersection(roles)
+            for roles in membership.get("managed", {}).values()
+        ):
+            raise HomeAssistantError(
+                "managed_role_admin",
+                translation_domain=DOMAIN,
+                translation_key="managed_role_admin",
+            )
+        removed = config["roles"].keys() - proposed["roles"].keys()
+        managed = membership.get("managed", {})
+        for user, roles in list(managed.items()):
+            dropped = removed.intersection(roles)
+            if dropped:
+                remaining = [role for role in roles if role not in dropped]
+                if remaining:
+                    managed[user] = remaining
+                else:
+                    del managed[user]
+                kept = [
+                    role for role in membership["by_user"][user] if role not in dropped
+                ]
+                if kept:
+                    membership["by_user"][user] = kept
+                else:
+                    del membership["by_user"][user]
+        for group, roles in list(membership["by_group"].items()):
+            if removed.intersection(roles):
+                remaining = [role for role in roles if role not in removed]
+                if remaining:
+                    membership["by_group"][group] = remaining
+                else:
+                    del membership["by_group"][group]
+        next_config["roles"] = proposed["roles"]
     if "memberships" in payload:
-        next_config["membership"]["by_user"] = payload["memberships"]
-    return validate_config_data(next_config)
+        membership["by_user"] = payload["memberships"]
+        if "managed" in membership:
+            membership["managed"] = {}
+    return validate_config_data(next_config), _import_into_policy(policy, payload)
 
 
 def _import_into_policy(
@@ -685,8 +997,9 @@ def _register_preflight_service(hass: HomeAssistant) -> None:
     ``tessera.preflight`` runs the full enforce-planning pipeline READ-ONLY (no native
     write, no mode change) and returns it as a service response: the would-enforce
     verdict, the complete D9 component breakdown (which components would veto and why —
-    the enforce-readiness blocker list), the cross-role linter conflicts, and a model
-    summary. Registered directly with ``supports_response`` and a manual admin gate,
+    the enforce-readiness blocker list), the cross-role linter conflicts, a model
+    summary, and the count of inactive group mappings. Registered directly with
+    ``supports_response`` and a manual admin gate,
     because HA's ``async_register_admin_service`` cannot return a response.
     """
     domain_data = _domain_data(hass)
@@ -703,28 +1016,75 @@ def _register_preflight_service(hass: HomeAssistant) -> None:
             if not user.is_admin:
                 raise Unauthorized(context=call.context)
 
-        entry_data = next(
-            (
-                data
-                for data in _domain_data(hass).values()
-                if isinstance(data, dict) and "store" in data
-            ),
-            None,
-        )
-        if entry_data is None:
-            raise HomeAssistantError("Tessera is not loaded")
-        store = cast(TesseraStore, entry_data["store"])
-        config = await store.async_load_config()
-        policy = await store.async_load_policy()
-        resolver = AreaEntityResolver.from_hass(hass)
-        # Full D9 breakdown: compute_enforce_plan short-circuits at the first blocker,
-        # so evaluate the gate directly to enumerate ALL components + verdicts.
-        d9 = await evaluate_d9_gate(hass, config, self_domain=DOMAIN)  # type: ignore[arg-type]
-        compiled = compile_policies(config, policy, resolver)
-        lint = lint_cross_role(config, policy, resolver, compiled=compiled)
-        # Authoritative "would enforce succeed" verdict — never writes native auth.
-        plan = await compute_enforce_plan(hass, store)
-        return _preflight_response(config, policy, compiled, plan, d9, lint)
+        async with mutation_lock(hass):
+            entry_data = next(
+                (
+                    data
+                    for data in _domain_data(hass).values()
+                    if isinstance(data, dict) and "store" in data
+                ),
+                None,
+            )
+            if entry_data is None:
+                raise HomeAssistantError("Tessera is not loaded")
+            store = cast(TesseraStore, entry_data["store"])
+            config = await store.async_load_config()
+            runtime = await store.async_load_runtime()
+            missing = await async_policy_missing(store, runtime)
+            effective = (
+                EffectivePolicy(default_policy_data(), (), ())
+                if missing
+                else await async_load_effective_policy(hass, store)
+            )
+            policy = effective.policy
+            resolver = AreaEntityResolver.from_hass(hass)
+            compiled = compile_policies(config, policy, resolver)
+            lint = lint_cross_role(config, policy, resolver, compiled=compiled)
+            # Compute the verdict against the same filtered policy snapshot.
+            admin = runtime["admin"] if isinstance(runtime, dict) else {}
+            plan = await compute_enforce_plan(
+                hass, store, admin, config=config, effective=effective
+            )
+            # Enumerate all components; the plan stops at the first blocker.
+            d9 = await evaluate_d9_gate(hass, config, self_domain=DOMAIN)  # type: ignore[arg-type]
+            response = _preflight_response(config, policy, compiled, plan, d9, lint)
+            status = _surface_status(entry_data, config, effective)
+            refused = "policy_missing" if missing else None
+            try:
+                native = await RecoveryWriter(hass).read()
+                status["global_read_users"] = count_global_read_users(native)
+            except Exception as err:
+                LOGGER.debug(
+                    "Could not count HA read-only accounts (%s)", type(err).__name__
+                )
+            else:
+                if not missing and not plan["blocked"]:
+                    try:
+                        plan_apply(
+                            native,
+                            _target(plan),
+                            admin_revocations=plan["admin_revocations"],
+                        )
+                    except PlanRefused as err:
+                        refused = err.reason
+            if refused is not None:
+                response.update(
+                    would_enforce_succeed=False,
+                    blocked_reason=refused,
+                    blocked_detail=[],
+                )
+            if missing:
+                status["effective"] = "unknown"
+                status["reason"] = "policy_missing"
+            response["global_read_users"] = status["global_read_users"]
+            response["status"] = cast(JsonObjectType, status)
+            response["directory"] = cast(
+                JsonObjectType, directory_status(entry_data, config)
+            )
+            response["suspended"] = {
+                kind: list(ids) for kind, ids in _suspended_by_kind(effective).items()
+            }
+            return response
 
     hass.services.async_register(
         DOMAIN,
@@ -743,7 +1103,7 @@ def _preflight_response(
     plan: Mapping[str, Any],
     d9: Mapping[str, Any],
     lint: Mapping[str, Any],
-) -> ServiceResponse:
+) -> JsonObjectType:
     """Build the redacted, JSON-safe enforce-preflight report."""
     d9_components = {
         domain: {
@@ -768,6 +1128,7 @@ def _preflight_response(
     ]
     return {
         "mode": config["mode"],
+        "inactive_group_mappings": len(config["membership"]["by_group"]),
         "would_enforce_succeed": not plan["blocked"],
         "blocked_reason": plan["block_reason"],
         "blocked_detail": plan["block_detail"],
@@ -796,6 +1157,39 @@ def _preflight_response(
             },
         },
     }
+
+
+def _surface_status(
+    entry_data: dict[str, Any], config: TesseraConfigData, effective: EffectivePolicy
+) -> EntryStatus:
+    """Report last observed native state with counts from the current policy."""
+    status: EntryStatus | None = entry_data.get("status")
+    if status is not None:
+        return {
+            **status,
+            "suspended": len(effective.suspended),
+            "unidentified": len(effective.unidentified),
+        }
+    return {
+        "desired_mode": cast(Mode, config["mode"]),
+        "effective": "unknown",
+        "reason": "status_unavailable",
+        "last_commit_at": None,
+        "retry_at": None,
+        "suspended": len(effective.suspended),
+        "unidentified": len(effective.unidentified),
+        "admin_unclear": 0,
+        "users_without_group": 0,
+        "global_read_users": 0,
+    }
+
+
+def _suspended_by_kind(effective: EffectivePolicy) -> dict[Kind, list[str]]:
+    """List the suspended target IDs by matrix dimension."""
+    suspended: dict[Kind, list[str]] = {kind: [] for kind in GRANT_FIELDS}
+    for kind, target_id in effective.suspended:
+        suspended[kind].append(target_id)
+    return suspended
 
 
 async def _assert_membership_target_user(hass: HomeAssistant, user_id: str) -> None:
@@ -850,7 +1244,7 @@ async def _async_register_matrix_panel(hass: HomeAssistant) -> None:
     domain_data = _domain_data(hass)
     if domain_data.get(DATA_PANEL_REGISTERED) is True:
         return
-    if not hasattr(hass, "http"):
+    if getattr(hass, "http", None) is None:
         LOGGER.debug("Skipping Tessera panel registration without HA HTTP server")
         return
 
@@ -885,483 +1279,16 @@ async def _compile_for_mode_safely(
     entry_id: str,
     entry_data: dict[str, Any],
     *,
-    keep_enforce_on_block: bool = False,
-) -> None:
-    """Compile/apply the active mode, failing safe to monitor on errors."""
-    try:
-        await _compile_for_mode(
-            hass, entry_id, entry_data, keep_enforce_on_block=keep_enforce_on_block
-        )
-    except Exception as err:
-        await _fail_safe_to_monitor(
-            hass,
-            entry_id,
-            entry_data,
-            reason="compile",
-            detail=err.__class__.__name__,
-            refresh_preview=False,
-        )
-        LOGGER.error(
-            "Tessera mode handling failed for entry %s; falling back to monitor "
-            "mode (%s)",
-            entry_id,
-            err.__class__.__name__,
-        )
-
-
-async def _compile_for_mode(
-    hass: HomeAssistant,
-    entry_id: str,
-    entry_data: dict[str, Any],
-    *,
-    keep_enforce_on_block: bool = False,
-) -> None:
-    """Handle Tessera's current mode.
-
-    ``monitor`` compiles a read-only preview. ``enforce`` computes, journals,
-    applies, and clears through the guarded native-auth adapters. Leaving
-    ``enforce`` restores the immutable pre-install snapshot first.
-    """
-    store = cast(TesseraStore, entry_data["store"])
-    config = await store.async_load_config()
-    previous_mode = entry_data.get("mode")
-
-    if config["mode"] != MODE_ENFORCE and (
-        previous_mode == MODE_ENFORCE
-        or (
-            config["mode"] == MODE_OFF
-            and await _native_enforce_may_be_live(hass, store)
-        )
-    ):
-        restored = await _restore_pre_install_safely(
-            hass,
-            entry_id,
-            entry_data,
-            reason="mode_switch",
-            clear_apply_in_progress=True,
-        )
-        if not restored:
-            await _fail_safe_to_monitor(
-                hass,
-                entry_id,
-                entry_data,
-                reason="mode_switch_restore_failed",
-                refresh_preview=True,
-            )
-            return
-
-    if config["mode"] == MODE_OFF:
-        entry_data.pop("compiled", None)
-        entry_data.pop("preview", None)
-        entry_data["mode"] = MODE_OFF
-        return
-
-    if config["mode"] == MODE_MONITOR:
-        await _compile_monitor_preview(hass, store, config, entry_data)
-        entry_data["mode"] = MODE_MONITOR
-        return
-
-    if config["mode"] == MODE_ENFORCE:
-        await _apply_enforce_mode(
-            hass,
-            entry_id,
-            store,
-            entry_data,
-            keep_enforce_on_block=keep_enforce_on_block
-            and previous_mode == MODE_ENFORCE,
-        )
-        return
-
-
-async def _startup_recovery_safely(
-    hass: HomeAssistant, entry_id: str, entry_data: dict[str, Any]
-) -> bool:
-    """Rollback an open startup journal before mode handling."""
-    store = cast(TesseraStore, entry_data["store"])
-    try:
-        state = await store.async_load_state()
-        decision = decide_startup_recovery(state)
-        if decision == "none":
-            return True
-        if decision == "rollback":
-            restored = await _restore_pre_install_safely(
-                hass,
-                entry_id,
-                entry_data,
-                reason="startup_recovery",
-                state=state,
-                clear_apply_in_progress=True,
-            )
-            if restored:
-                return True
-        await _fail_safe_to_monitor(
-            hass,
-            entry_id,
-            entry_data,
-            reason="startup_recovery",
-            refresh_preview=False,
-        )
-        return False
-    except Exception as err:
-        await _fail_safe_to_monitor(
-            hass,
-            entry_id,
-            entry_data,
-            reason="startup_recovery",
-            detail=err.__class__.__name__,
-            refresh_preview=False,
-        )
-        LOGGER.error(
-            "Tessera startup recovery failed for entry %s; falling back to "
-            "monitor mode (%s)",
-            entry_id,
-            err.__class__.__name__,
-        )
-        return False
-
-
-async def _compile_monitor_preview(
-    hass: HomeAssistant,
-    store: TesseraStore,
-    config: TesseraConfigData,
-    entry_data: dict[str, Any],
-) -> None:
-    """Compile and log a read-only monitor preview."""
-    resolver = AreaEntityResolver.from_hass(hass)
-    policy = await store.async_load_policy()
-    compiled = await compile_current(store, resolver, config=config, policy=policy)
-    lint_report = lint_current_preview(config, policy, resolver, compiled)
-    entry_data["compiled"] = compiled
-    entry_data["lint"] = lint_report
-    entry_data["preview"] = log_monitor_preview(
-        compiled, mode=config["mode"], lint_report=lint_report
-    )
-
-
-async def _apply_enforce_mode(
-    hass: HomeAssistant,
-    entry_id: str,
-    store: TesseraStore,
-    entry_data: dict[str, Any],
-    *,
-    keep_enforce_on_block: bool = False,
-) -> None:
-    """Run the E3.5 enforce sequence through guarded callables.
-
-    ``keep_enforce_on_block`` is set for automatic recompiles of a live enforce
-    entry. A registry change can block the plan unattended (a linter conflict
-    after an entity move, a D9 veto from a component that registered late).
-    Failing safe to monitor there persisted ``monitor`` while the native
-    bindings stayed live, so every later recompile only previewed and the drift
-    this path exists to correct froze in place. Instead the last applied state
-    stays, enforce stays the mode, a Repairs issue names the block, and the next
-    change retries.
-    """
-    plan = await compute_enforce_plan(hass, store)
-    if plan["blocked"] and keep_enforce_on_block:
-        LOGGER.warning(
-            "Tessera recompile for entry %s blocked (%s); keeping the last applied "
-            "enforce state until the block clears",
-            entry_id,
-            plan["block_reason"],
-        )
-        await _record_repair_issue(
-            hass,
-            entry_id,
-            REPAIR_ENFORCE_BLOCK_PENDING,
-            reason=f"auto_recompile_blocked:{plan['block_reason']}",
-        )
-        return
-    if plan["blocked"]:
-        await _fail_safe_to_monitor(
-            hass,
-            entry_id,
-            entry_data,
-            reason=f"blocked:{plan['block_reason']}",
-            refresh_preview=True,
-        )
-        return
-
-    users_by_id = await _users_by_id(hass)
-    auth_hass = cast(HassAuthLike, hass)
-    binding_adapter = UserBindingAdapter(auth_hass)
-    recovery = RecoveryController(auth_hass, binding_adapter)
-    # A snapshot left over from a finished cycle (<= 0.9.4 never dropped it)
-    # must not be reused: it predates every membership change since.
-    await _native_enforce_may_be_live(hass, store)
-    state = await store.async_load_state()
-    if state["pre_install_snapshot"] is None:
-        snapshot = await recovery.async_snapshot(
-            users_by_id.values(), include_without_tessera=True
-        )
-        await store.async_set_pre_install_snapshot(snapshot)
-    else:
-        # Users created since the snapshot are captured before their first
-        # binding, so restore gives them back exactly what HA gave them — not
-        # an is_admin promotion Tessera granted on top.
-        known = {
-            user.user_id
-            for user in snapshot_from_state_data(state["pre_install_snapshot"]).users
-        }
-        new_users = [
-            user
-            for user_id, user in users_by_id.items()
-            if user_id not in known and not _is_unmanaged_user(user)
-        ]
-        if new_users:
-            additions = await recovery.async_snapshot(
-                new_users, include_without_tessera=True
-            )
-            state = await store.async_extend_pre_install_snapshot(additions)
-        snapshot_data = state["pre_install_snapshot"]
-        if snapshot_data is None:  # checked above; extend never clears it
-            raise RuntimeError("pre_install_snapshot vanished during enforce")
-        snapshot = snapshot_from_state_data(snapshot_data)
-    await store.async_mark_apply_in_progress(snapshot)
-
-    result = await apply_enforce_plan(
-        plan, AuthPolicyStoreAdapter(auth_hass), binding_adapter, users_by_id
-    )
-    entry_data["last_apply_result"] = result
-    if result["status"] == "applied":
-        await store.async_clear_apply_in_progress()
-        entry_data["mode"] = MODE_ENFORCE
-        _clear_repair_issue(hass, entry_id, REPAIR_ENFORCE_FAIL_SAFE)
-        _clear_repair_issue(hass, entry_id, REPAIR_ENFORCE_BLOCK_PENDING)
-        _clear_repair_issue(hass, entry_id, REPAIR_RESTORE_FAIL_SAFE)
-        return
-
-    # Apply failed partway: native auth may be half-written. Roll back to the
-    # pre-install snapshot IMMEDIATELY rather than leaving a half-enforced state
-    # behind a monitor facade until the next startup recovery (a window in which
-    # some users carry half-applied permissions). _restore_pre_install_safely
-    # clears the journal on a clean rollback, or records a repair and leaves it
-    # open (for startup recovery to retry) if the rollback itself fails.
-    await _restore_pre_install_safely(
-        hass,
-        entry_id,
-        entry_data,
-        reason=f"apply_failed:{result['refused_reason'] or result['status']}",
-        clear_apply_in_progress=True,
-    )
-    await _fail_safe_to_monitor(
-        hass,
-        entry_id,
-        entry_data,
-        reason=f"apply:{result['refused_reason'] or result['status']}",
-        refresh_preview=True,
-    )
-
-
-async def _restore_on_enforce_exit_safely(
-    hass: HomeAssistant, entry_id: str, entry_data: dict[str, Any]
-) -> None:
-    """Restore pre-install auth state when unloading a live enforce entry."""
-    if entry_data.get("mode") != MODE_ENFORCE and not await _native_enforce_may_be_live(
-        hass, cast(TesseraStore, entry_data["store"])
-    ):
-        return
-    restored = await _restore_pre_install_safely(
-        hass,
-        entry_id,
-        entry_data,
-        reason="unload",
-        clear_apply_in_progress=True,
-    )
-    if not restored:
-        await _fail_safe_to_monitor(
-            hass, entry_id, entry_data, reason="unload_restore_failed"
-        )
-
-
-async def _restore_pre_install_safely(
-    hass: HomeAssistant,
-    entry_id: str,
-    entry_data: dict[str, Any],
-    *,
-    reason: str,
-    state: TesseraStateData | None = None,
-    clear_apply_in_progress: bool,
-) -> bool:
-    """Restore the immutable pre-install snapshot, redacting failures."""
-    store = cast(TesseraStore, entry_data["store"])
-    try:
-        recovery_state = state or await store.async_load_state()
-        snapshot_data = recovery_state["pre_install_snapshot"]
-        if snapshot_data is None:
-            return True
-        snapshot = snapshot_from_state_data(snapshot_data)
-        if not recovery_state["apply_in_progress"]:
-            # Restore is not atomic. Journal it like an apply, so a crash
-            # half-way is rolled forward by startup recovery instead of leaving
-            # some users restored and the tessera:* groups still in place.
-            await store.async_mark_apply_in_progress(snapshot)
-        users_by_id = await _users_by_id(hass)
-        auth_hass = cast(HassAuthLike, hass)
-        result = await async_restore_to_pre_install(
-            snapshot,
-            AuthPolicyStoreAdapter(auth_hass),
-            UserBindingAdapter(auth_hass),
-            users_by_id,
-        )
-        entry_data["last_restore_result"] = result
-        if result["status"] == "restored":
-            if clear_apply_in_progress:
-                await store.async_clear_apply_in_progress()
-                await store.async_clear_pre_install_snapshot()
-            _clear_repair_issue(hass, entry_id, REPAIR_RESTORE_FAIL_SAFE)
-            return True
-        await _record_repair_issue(
-            hass,
-            entry_id,
-            REPAIR_RESTORE_FAIL_SAFE,
-            reason=f"{reason}:{result['refused_reason'] or result['status']}",
-        )
-    except Exception as err:
-        LOGGER.error(
-            "Tessera restore failed for entry %s; falling back to monitor mode (%s)",
-            entry_id,
-            err.__class__.__name__,
-        )
-        await _record_repair_issue(
-            hass,
-            entry_id,
-            REPAIR_RESTORE_FAIL_SAFE,
-            reason=f"{reason}:{err.__class__.__name__}",
-        )
-    return False
-
-
-async def _fail_safe_to_monitor(
-    hass: HomeAssistant,
-    entry_id: str,
-    entry_data: dict[str, Any],
-    *,
-    reason: str,
-    detail: str | None = None,
-    refresh_preview: bool = False,
-) -> None:
-    """Persist monitor mode and avoid stale projections after an unsafe path."""
-    store = cast(TesseraStore, entry_data["store"])
-    entry_data.pop("compiled", None)
-    entry_data.pop("preview", None)
-    entry_data["mode"] = MODE_MONITOR
-    await _record_repair_issue(
-        hass,
-        entry_id,
-        REPAIR_ENFORCE_FAIL_SAFE,
-        reason=reason if detail is None else f"{reason}:{detail}",
-    )
-    try:
-        config = await _set_mode_monitor(store)
-    except Exception as err:
-        LOGGER.error(
-            "Tessera could not persist monitor fail-safe for entry %s (%s)",
-            entry_id,
-            err.__class__.__name__,
-        )
-        return
-    if refresh_preview and config is not None:
-        try:
-            await _compile_monitor_preview(hass, store, config, entry_data)
-        except Exception as err:
-            entry_data.pop("compiled", None)
-            entry_data.pop("preview", None)
-            LOGGER.error(
-                "Tessera monitor preview after fail-safe failed for entry %s (%s)",
-                entry_id,
-                err.__class__.__name__,
-            )
-
-
-async def _set_mode_monitor(store: TesseraStore) -> TesseraConfigData | None:
-    """Persist monitor mode if the store can be updated."""
-    config = await store.async_load_config()
-    if config["mode"] == MODE_MONITOR:
-        return config
-    config["mode"] = MODE_MONITOR
-    await store.async_save_config(config)
-    return config
-
-
-async def _record_repair_issue(
-    hass: HomeAssistant, entry_id: str, issue_id: str, *, reason: str
-) -> None:
-    """Create a redacted Repairs issue; tests may monkeypatch this helper."""
-    try:
-        from homeassistant.helpers import issue_registry as ir
-
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            f"{entry_id}_{issue_id}",
-            is_fixable=False,
-            severity=ir.IssueSeverity.ERROR,
-            translation_key=issue_id,
-            translation_placeholders={"entry_id": entry_id, "reason": reason},
-        )
-    except Exception as err:
-        LOGGER.debug(
-            "Tessera could not create Repairs issue for entry %s (%s)",
-            entry_id,
-            err.__class__.__name__,
-        )
-
-
-def _clear_repair_issue(hass: HomeAssistant, entry_id: str, issue_id: str) -> None:
-    """Delete a Repairs issue once the condition it reported is resolved."""
-    try:
-        from homeassistant.helpers import issue_registry as ir
-
-        ir.async_delete_issue(hass, DOMAIN, f"{entry_id}_{issue_id}")
-    except Exception as err:
-        LOGGER.debug(
-            "Tessera could not clear Repairs issue for entry %s (%s)",
-            entry_id,
-            err.__class__.__name__,
-        )
-
-
-async def _native_enforce_may_be_live(hass: HomeAssistant, store: TesseraStore) -> bool:
-    """Return whether native auth still carries an un-restored enforce.
-
-    The in-memory mode is no marker: a fail-safe sets it to monitor while the
-    last enforce stays applied natively. The persisted snapshot alone is not one
-    either — releases up to 0.9.4 never dropped it, so installs that ran
-    enforce once still carry one long after every ``tessera:*`` binding is gone,
-    and restoring it would re-apply stale memberships (re-granting
-    ``system-admin`` to a since-demoted user). Enforce counts as live when a
-    snapshot exists *and* either the journal is open or a user is still bound
-    to a ``tessera:*`` group. A snapshot without either is stale and dropped.
-    """
-    try:
-        state = await store.async_load_state()
-        if state["pre_install_snapshot"] is None:
-            return False
-        if state["apply_in_progress"]:
-            return True
-        for user in await hass.auth.async_get_users():
-            if any(
-                group_id.startswith(TESSERA_GROUP_PREFIX)
-                for group_id in _user_group_ids(user)
-            ):
-                return True
-        await store.async_clear_pre_install_snapshot()
-    except Exception as err:
-        # Undecidable: neither restore (a stale snapshot may escalate) nor
-        # drop the snapshot (it may still be the only way back).
-        LOGGER.error(
-            "Tessera could not determine whether enforce is still applied (%s)",
-            err.__class__.__name__,
-        )
-    return False
+    trigger: Trigger = "change",
+) -> EntryStatus:
+    """Run mode handling under the caller's mutation lock."""
+    return await get_controller(hass, entry_id, entry_data).run(trigger)
 
 
 async def _users_by_id(hass: HomeAssistant) -> dict[str, Any]:
     """Return HA users keyed by stable user id."""
-    users = await hass.auth.async_get_users()
     users_by_id: dict[str, Any] = {}
-    for user in users:
+    for user in await hass.auth.async_get_users():
         user_id = getattr(user, "id", None)
         if not isinstance(user_id, str) or not user_id:
             raise ValueError("managed users require a stable id")

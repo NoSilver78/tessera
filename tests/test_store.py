@@ -13,15 +13,17 @@ from custom_components.tessera.auth_adapter import (
 from custom_components.tessera.const import (
     CONFIG_STORAGE_KEY,
     POLICY_STORAGE_KEY,
+    RUNTIME_STORAGE_KEY,
     STATE_STORAGE_KEY,
 )
+from custom_components.tessera.runtime_state import default_runtime_data
 from custom_components.tessera.schema import (
     TesseraPolicyData,
     TesseraSchemaError,
     default_config_data,
     default_policy_data,
 )
-from custom_components.tessera.state import TesseraStateError, decide_startup_recovery
+from custom_components.tessera.state import TesseraStateError
 from custom_components.tessera.store import TesseraStore
 
 
@@ -235,15 +237,17 @@ async def test_store_apply_journal_sets_and_clears_without_overwriting_snapshot(
 
     open_state = await store.async_mark_apply_in_progress(original)
     second_open = await store.async_mark_apply_in_progress(replacement)
+    persisted_open = await store.async_load_state()
     cleared = await store.async_clear_apply_in_progress()
 
     assert open_state["apply_in_progress"] is True
+    assert persisted_open == second_open
+    assert persisted_open["apply_in_progress"] is True
     assert second_open["pre_install_snapshot"] == {
         "users": [{"user_id": "user-1", "group_ids": ["system-read-only"]}]
     }
-    assert decide_startup_recovery(second_open) == "rollback"
     assert cleared["apply_in_progress"] is False
-    assert decide_startup_recovery(cleared) == "none"
+    assert await store.async_load_state() == cleared
 
 
 @pytest.mark.asyncio
@@ -268,3 +272,99 @@ async def test_store_pre_install_snapshot_first_writer_wins_under_concurrency() 
     assert len(successes) == 1
     assert len(failures) == 1
     assert MemoryStore.buckets[STATE_STORAGE_KEY] == successes[0]
+
+
+async def test_runtime_distinguishes_missing_invalid_and_confirmed() -> None:
+    """Only valid, confirmed runtime data is returned as a record."""
+    store = TesseraStore(hass=object(), store_factory=MemoryStore)
+    assert await store.async_load_runtime() == "missing"
+    MemoryStore.buckets[RUNTIME_STORAGE_KEY] = {"version": 99}
+    assert await store.async_load_runtime() == "invalid"
+    with pytest.raises(TesseraStateError):
+        await store.async_save_runtime_confirmed(cast(Any, {"version": 99}))
+    assert MemoryStore.buckets[RUNTIME_STORAGE_KEY] == {"version": 99}
+    assert await store.async_save_runtime_confirmed(default_runtime_data())
+    assert await store.async_load_runtime() == default_runtime_data()
+
+
+async def test_runtime_confirmation_does_not_read_the_pending_write() -> None:
+    """An instance-local write cache must not confirm a swallowed write."""
+
+    class SwallowingStore(MemoryStore):
+        """A store instance that retains pending data without updating disk."""
+
+        pending: dict[str, Any] | None = None
+
+        async def async_save(self, data: dict[str, Any]) -> None:
+            """Record a pending write to memory only."""
+            self.pending = data
+
+        async def async_load(self) -> dict[str, Any] | None:
+            """Expose the pending payload to callers reusing this instance."""
+            return (
+                self.pending if self.pending is not None else await super().async_load()
+            )
+
+    store = TesseraStore(hass=object(), store_factory=SwallowingStore)
+    old = default_runtime_data()
+    MemoryStore.buckets[RUNTIME_STORAGE_KEY] = dict(old)
+    updated = default_runtime_data()
+    updated["admin"] = {"user": "confirmed"}
+
+    assert not await store.async_save_runtime_confirmed(updated)
+    assert await store.async_load_runtime() == old
+
+
+async def test_clear_recovery_state_confirms_both_fields_and_keeps_runtime() -> None:
+    """The snapshot and old marker clear together, independent of the runtime."""
+    store = TesseraStore(hass=object(), store_factory=MemoryStore)
+    await store.async_mark_apply_in_progress(
+        AuthRecoverySnapshot((UserGroupSnapshot("user", ("system-users",)),))
+    )
+    runtime = default_runtime_data()
+    runtime["admin"] = {"user": "confirmed"}
+    assert await store.async_save_runtime_confirmed(runtime)
+
+    assert await store.async_clear_recovery_state_confirmed()
+    assert MemoryStore.buckets[STATE_STORAGE_KEY] == {
+        "pre_install_snapshot": None,
+        "apply_in_progress": False,
+    }
+    assert await store.async_load_runtime() == runtime
+
+
+@pytest.mark.parametrize("old_state", ["missing", "malformed", "open"])
+async def test_clear_recovery_state_requires_valid_disk_confirmation(
+    old_state: str,
+) -> None:
+    """A missing file, a malformed marker and a pending write cannot confirm."""
+
+    class SwallowingStore(MemoryStore):
+        """Keep the unwritten value visible only to the saving instance."""
+
+        pending: dict[str, Any] | None = None
+
+        async def async_save(self, data: dict[str, Any]) -> None:
+            """Swallow the write but retain the instance-local data."""
+            self.pending = data
+
+        async def async_load(self) -> dict[str, Any] | None:
+            """Prefer pending data when the same instance is reused."""
+            if self.pending is not None:
+                return self.pending
+            return await super().async_load()
+
+    if old_state == "malformed":
+        MemoryStore.buckets[STATE_STORAGE_KEY] = {
+            "pre_install_snapshot": None,
+            "apply_in_progress": 0,
+        }
+    elif old_state == "open":
+        await TesseraStore(object(), MemoryStore).async_mark_apply_in_progress(
+            AuthRecoverySnapshot((UserGroupSnapshot("user", ("system-users",)),))
+        )
+    store = TesseraStore(object(), SwallowingStore)
+    before = MemoryStore.buckets.get(STATE_STORAGE_KEY)
+
+    assert not await store.async_clear_recovery_state_confirmed()
+    assert MemoryStore.buckets.get(STATE_STORAGE_KEY) == before

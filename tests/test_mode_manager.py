@@ -8,15 +8,12 @@ from unittest.mock import AsyncMock
 
 import custom_components.tessera.mode_manager as mode_manager
 import pytest
-from custom_components.tessera.auth_adapter import (
-    SUPPORTED_HA_AUTH_VERSION,
-    IncompleteSuperset,
-)
+from custom_components.tessera.auth_adapter import SUPPORTED_HA_AUTH_VERSION
 from custom_components.tessera.mode_manager import (
     DEFAULT_ROLE_ID,
-    apply_enforce_plan,
     compute_enforce_plan,
 )
+from custom_components.tessera.runtime_state import default_runtime_data
 from custom_components.tessera.schema import (
     TesseraSchemaError,
     default_config_data,
@@ -24,6 +21,9 @@ from custom_components.tessera.schema import (
     validate_config_data,
     validate_policy_data,
 )
+from custom_components.tessera.targets import Markers, adopt_missing
+
+MARKERS = Markers({"living": "area-created"}, {}, {}, {}, frozenset(), True)
 
 
 class FakeResolver:
@@ -48,9 +48,10 @@ class FakeStore:
     def __init__(self, config: dict[str, Any], policy: dict[str, Any]) -> None:
         """Initialize store payloads."""
         self.config = config
-        self.policy = policy
+        self.policy = adopt_missing(policy, MARKERS)
         self.config_loads = 0
         self.policy_loads = 0
+        self.runtime = "missing"
 
     async def async_load_config(self) -> dict[str, Any]:
         """Load fake config."""
@@ -61,6 +62,10 @@ class FakeStore:
         """Load fake policy."""
         self.policy_loads += 1
         return self.policy
+
+    async def async_load_runtime(self):
+        """Read provenance for the preflight call signature."""
+        return self.runtime
 
 
 class ConfigLoadFailureStore(FakeStore):
@@ -169,56 +174,6 @@ class FakeHass:
         )
 
 
-class SpyPolicyStoreAdapter:
-    """Policy-store adapter spy for HA-free E3.3 apply tests."""
-
-    def __init__(self, *, fail_on_set: str | None = None) -> None:
-        """Initialize call tracking."""
-        self.fail_on_set = fail_on_set
-        self.set_calls: list[tuple[str, str, dict[str, Any]]] = []
-        self.remove_calls: list[str] = []
-
-    async def async_set_group_policy(
-        self, group_id: str, name: str, policy: dict[str, Any]
-    ) -> None:
-        """Record one native group-policy write."""
-        if group_id == self.fail_on_set:
-            raise RuntimeError(f"set failed for {group_id}")
-        self.set_calls.append((group_id, name, policy))
-
-    async def async_remove_group(self, group_id: str) -> None:
-        """Record one native group removal."""
-        self.remove_calls.append(group_id)
-
-
-class SpyBindingAdapter:
-    """User-binding adapter spy for HA-free E3.3 apply tests."""
-
-    def __init__(
-        self, *, fail_on_user: str | None = None, reject_incomplete: bool = False
-    ) -> None:
-        """Initialize call tracking."""
-        self.fail_on_user = fail_on_user
-        self.reject_incomplete = reject_incomplete
-        self.bind_calls: list[tuple[Any, list[str], list[str]]] = []
-
-    async def async_bind_full_superset(
-        self,
-        user: Any,
-        full_group_ids: list[str],
-        *,
-        expected_tessera_group_ids: list[str],
-    ) -> None:
-        """Record one native user binding write."""
-        if user.id == self.fail_on_user:
-            raise RuntimeError(f"bind failed for {user.id}")
-        if self.reject_incomplete and not set(expected_tessera_group_ids).issubset(
-            set(full_group_ids)
-        ):
-            raise IncompleteSuperset("incomplete superset")
-        self.bind_calls.append((user, full_group_ids, expected_tessera_group_ids))
-
-
 class AuthTrapHass:
     """HA-like fake that fails if E3.1 touches native auth."""
 
@@ -246,40 +201,12 @@ def _policy(*roles: str) -> dict[str, Any]:
     return policy
 
 
-def _apply_plan() -> dict[str, Any]:
-    return {
-        "groups": [
-            {
-                "group_id": "tessera:admin",
-                "role_id": "admin",
-                "policy": {"entities": {"entity_ids": {"light.sofa": {"read": True}}}},
-            },
-            {
-                "group_id": "tessera:viewer",
-                "role_id": "viewer",
-                "policy": {"entities": {"entity_ids": {}}},
-            },
-        ],
-        "bindings": [
-            {
-                "user_id": "user-1",
-                "target_group_ids": [
-                    "system-admin",
-                    "tessera:admin",
-                    "tessera:viewer",
-                ],
-            }
-        ],
-        "orphan_group_ids": ["tessera:ghost"],
-        "blocked": False,
-        "block_reason": None,
-        "block_detail": [],
-    }
-
-
 @pytest.fixture(autouse=True)
 def _mode_manager_fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep mode-manager tests HA-free and read-only."""
+    monkeypatch.setattr(
+        "custom_components.tessera.targets.read_markers", lambda _hass: MARKERS
+    )
     monkeypatch.setattr(
         mode_manager,
         "_homeassistant_version",
@@ -325,6 +252,7 @@ async def test_clean_store_returns_deterministic_group_plan() -> None:
         ],
         "bindings": [],
         "orphan_group_ids": [],
+        "admin_revocations": frozenset(),
         "blocked": False,
         "block_reason": None,
         "block_detail": [],
@@ -361,6 +289,7 @@ async def test_d9_block_returns_no_partial_plan(
         "groups": [],
         "bindings": [],
         "orphan_group_ids": [],
+        "admin_revocations": frozenset(),
         "blocked": True,
         "block_reason": "d9",
         "block_detail": ["unknown_component", "unsafe_component"],
@@ -404,6 +333,7 @@ async def test_store_load_failure_blocks_without_propagating() -> None:
         "groups": [],
         "bindings": [],
         "orphan_group_ids": [],
+        "admin_revocations": frozenset(),
         "blocked": True,
         "block_reason": "store",
         "block_detail": ["TesseraSchemaError: corrupt config"],
@@ -432,6 +362,7 @@ async def test_resolver_failure_blocks_without_store_load(
         "groups": [],
         "bindings": [],
         "orphan_group_ids": [],
+        "admin_revocations": frozenset(),
         "blocked": True,
         "block_reason": "resolver",
         "block_detail": ["RuntimeError: no registries"],
@@ -463,6 +394,7 @@ async def test_d9_exception_blocks_without_propagating(
         "groups": [],
         "bindings": [],
         "orphan_group_ids": [],
+        "admin_revocations": frozenset(),
         "blocked": True,
         "block_reason": "d9",
         "block_detail": ["OSError: permission denied"],
@@ -492,289 +424,6 @@ async def test_linter_conflict_blocks_after_d9_passes() -> None:
     ]
     assert result["bindings"] == []
     assert result["orphan_group_ids"] == []
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_writes_groups_bindings_then_orphans() -> None:
-    """E3.3 apply writes policies, then user bindings, then orphan removals."""
-    policy_store = SpyPolicyStoreAdapter()
-    binding = SpyBindingAdapter()
-    user = FakeUser("user-1", ["tessera:admin", "tessera:viewer"])
-
-    result = await apply_enforce_plan(
-        _apply_plan(),
-        policy_store,
-        binding,
-        {"user-1": user},
-    )
-
-    assert result == {
-        "status": "applied",
-        "refused_reason": None,
-        "groups_written": ["tessera:admin", "tessera:viewer"],
-        "bindings_written": ["user-1"],
-        "orphan_group_ids_removed": ["tessera:ghost"],
-        "detail": [],
-    }
-    assert policy_store.set_calls == [
-        (
-            "tessera:admin",
-            "tessera:admin",
-            {"entities": {"entity_ids": {"light.sofa": {"read": True}}}},
-        ),
-        ("tessera:viewer", "tessera:viewer", {"entities": {"entity_ids": {}}}),
-    ]
-    assert binding.bind_calls == [
-        (
-            user,
-            ["system-admin", "tessera:admin", "tessera:viewer"],
-            ["tessera:admin", "tessera:viewer"],
-        )
-    ]
-    assert policy_store.remove_calls == ["tessera:ghost"]
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_blocked_plan_does_not_write() -> None:
-    """A blocked plan is reported without touching native write adapters."""
-    plan = _apply_plan()
-    plan["blocked"] = True
-    plan["block_reason"] = "d9"
-    plan["block_detail"] = ["unknown custom component"]
-    policy_store = SpyPolicyStoreAdapter()
-    binding = SpyBindingAdapter()
-
-    result = await apply_enforce_plan(plan, policy_store, binding, {"user-1": object()})
-
-    assert result == {
-        "status": "blocked",
-        "refused_reason": "blocked",
-        "groups_written": [],
-        "bindings_written": [],
-        "orphan_group_ids_removed": [],
-        "detail": ["d9: unknown custom component"],
-    }
-    assert policy_store.set_calls == []
-    assert binding.bind_calls == []
-    assert policy_store.remove_calls == []
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_missing_user_fails_before_writes() -> None:
-    """Apply pre-validates bindings before any native write."""
-    policy_store = SpyPolicyStoreAdapter()
-    binding = SpyBindingAdapter()
-
-    result = await apply_enforce_plan(_apply_plan(), policy_store, binding, {})
-
-    assert result == {
-        "status": "failed",
-        "refused_reason": "write-error",
-        "groups_written": [],
-        "bindings_written": [],
-        "orphan_group_ids_removed": [],
-        "detail": ["ValueError"],
-    }
-    assert policy_store.set_calls == []
-    assert binding.bind_calls == []
-    assert policy_store.remove_calls == []
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_group_write_failure_stops_before_bindings() -> None:
-    """Group-policy write errors stop the apply before user bindings."""
-    policy_store = SpyPolicyStoreAdapter(fail_on_set="tessera:viewer")
-    binding = SpyBindingAdapter()
-
-    result = await apply_enforce_plan(
-        _apply_plan(),
-        policy_store,
-        binding,
-        {"user-1": FakeUser("user-1", [])},
-    )
-
-    assert result == {
-        "status": "failed",
-        "refused_reason": "write-error",
-        "groups_written": ["tessera:admin"],
-        "bindings_written": [],
-        "orphan_group_ids_removed": [],
-        "detail": ["RuntimeError"],
-    }
-    assert binding.bind_calls == []
-    assert policy_store.remove_calls == []
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_binding_failure_stops_before_orphan_removal() -> None:
-    """User binding errors stop the apply before orphan group removals."""
-    policy_store = SpyPolicyStoreAdapter()
-    binding = SpyBindingAdapter(fail_on_user="user-1")
-
-    result = await apply_enforce_plan(
-        _apply_plan(),
-        policy_store,
-        binding,
-        {"user-1": FakeUser("user-1", [])},
-    )
-
-    assert result == {
-        "status": "failed",
-        "refused_reason": "write-error",
-        "groups_written": ["tessera:admin", "tessera:viewer"],
-        "bindings_written": [],
-        "orphan_group_ids_removed": [],
-        "detail": ["RuntimeError"],
-    }
-    assert policy_store.remove_calls == []
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_allow_only_guard_blocks_all_writes() -> None:
-    """Invalid native policy shapes are refused before any group write."""
-    plan = _apply_plan()
-    plan["groups"][1]["policy"] = {"entities": True}
-    policy_store = SpyPolicyStoreAdapter()
-    binding = SpyBindingAdapter()
-
-    result = await apply_enforce_plan(
-        plan,
-        policy_store,
-        binding,
-        {"user-1": FakeUser("user-1", ["system-admin"])},
-    )
-
-    assert result == {
-        "status": "failed",
-        "refused_reason": "allow-only",
-        "groups_written": [],
-        "bindings_written": [],
-        "orphan_group_ids_removed": [],
-        "detail": ["AllowOnlyPolicyViolation"],
-    }
-    assert policy_store.set_calls == []
-    assert binding.bind_calls == []
-    assert policy_store.remove_calls == []
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_lockout_guard_blocks_all_writes() -> None:
-    """A plan that removes the last active admin survivor is refused upfront."""
-    plan = _apply_plan()
-    plan["bindings"][0]["target_group_ids"] = ["tessera:viewer"]
-    policy_store = SpyPolicyStoreAdapter()
-    binding = SpyBindingAdapter()
-
-    result = await apply_enforce_plan(
-        plan,
-        policy_store,
-        binding,
-        {"user-1": FakeUser("user-1", ["system-admin"])},
-    )
-
-    assert result == {
-        "status": "failed",
-        "refused_reason": "lockout",
-        "groups_written": [],
-        "bindings_written": [],
-        "orphan_group_ids_removed": [],
-        "detail": ["LockoutRisk"],
-    }
-    assert policy_store.set_calls == []
-    assert binding.bind_calls == []
-    assert policy_store.remove_calls == []
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_owner_survivor_allows_demoting_admins() -> None:
-    """An owner alone preserves recovery, so demoting every admin still applies.
-
-    The owner carries no ``system-admin`` group and has no plan binding, so the
-    only thing keeping this apply off the lockout path is ``is_owner``: if that
-    survivor branch broke, the plan (which leaves no admin-bound user) would be
-    refused with ``LockoutRisk``.
-    """
-    plan = _apply_plan()
-    # The only managed binding drops the user to viewer-only (no system-admin).
-    plan["bindings"][0]["target_group_ids"] = ["tessera:viewer"]
-    policy_store = SpyPolicyStoreAdapter()
-    binding = SpyBindingAdapter()
-    owner = FakeUser("owner", [], is_owner=True)
-    user = FakeUser("user-1", ["tessera:viewer"])
-
-    result = await apply_enforce_plan(
-        plan,
-        policy_store,
-        binding,
-        {"owner": owner, "user-1": user},
-    )
-
-    assert result == {
-        "status": "applied",
-        "refused_reason": None,
-        "groups_written": ["tessera:admin", "tessera:viewer"],
-        "bindings_written": ["user-1"],
-        "orphan_group_ids_removed": ["tessera:ghost"],
-        "detail": [],
-    }
-    assert binding.bind_calls == [(user, ["tessera:viewer"], ["tessera:viewer"])]
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_system_generated_admin_is_not_a_survivor() -> None:
-    """A system-generated admin must not satisfy the lockout survivor check."""
-    plan = _apply_plan()
-    plan["bindings"] = [
-        {"user_id": "gen", "target_group_ids": ["system-admin", "tessera:viewer"]}
-    ]
-    policy_store = SpyPolicyStoreAdapter()
-    binding = SpyBindingAdapter()
-
-    result = await apply_enforce_plan(
-        plan,
-        policy_store,
-        binding,
-        # No owner present; the only system-admin holder is system_generated.
-        {"gen": FakeUser("gen", ["system-admin"], system_generated=True)},
-    )
-
-    assert result == {
-        "status": "failed",
-        "refused_reason": "lockout",
-        "groups_written": [],
-        "bindings_written": [],
-        "orphan_group_ids_removed": [],
-        "detail": ["LockoutRisk"],
-    }
-    assert policy_store.set_calls == []
-    assert binding.bind_calls == []
-    assert policy_store.remove_calls == []
-
-
-@pytest.mark.asyncio
-async def test_apply_enforce_plan_expected_uses_current_tessera_groups() -> None:
-    """Expected Tessera groups come from current membership, not target groups."""
-    plan = _apply_plan()
-    plan["bindings"][0]["target_group_ids"] = ["system-admin", "tessera:admin"]
-    policy_store = SpyPolicyStoreAdapter()
-    binding = SpyBindingAdapter(reject_incomplete=True)
-
-    result = await apply_enforce_plan(
-        plan,
-        policy_store,
-        binding,
-        {"user-1": FakeUser("user-1", ["system-admin", "tessera:viewer"])},
-    )
-
-    assert result == {
-        "status": "failed",
-        "refused_reason": "write-error",
-        "groups_written": ["tessera:admin", "tessera:viewer"],
-        "bindings_written": [],
-        "orphan_group_ids_removed": [],
-        "detail": ["IncompleteSuperset"],
-    }
-    assert policy_store.remove_calls == []
 
 
 @pytest.mark.asyncio
@@ -967,6 +616,7 @@ async def test_binding_plan_auth_read_errors_fail_closed(
         "groups": [],
         "bindings": [],
         "orphan_group_ids": [],
+        "admin_revocations": frozenset(),
         "blocked": True,
         "block_reason": "auth",
         "block_detail": [expected_detail],
@@ -987,6 +637,7 @@ async def test_binding_plan_empty_user_id_fails_closed() -> None:
         "groups": [],
         "bindings": [],
         "orphan_group_ids": [],
+        "admin_revocations": frozenset(),
         "blocked": True,
         "block_reason": "auth",
         "block_detail": ["ValueError: managed users require a stable id"],
@@ -1073,3 +724,32 @@ async def test_version_block_never_touches_hass_auth(
     assert result["bindings"] == []
     assert result["orphan_group_ids"] == []
     assert result["block_reason"] == "version"
+
+
+@pytest.mark.parametrize("provenance", ["pending", "confirmed", "unclear", None])
+@pytest.mark.parametrize("preflight", [False, True])
+async def test_admin_revocation_plan_uses_provenance(provenance, preflight):
+    """The preflight and apply plans remove only an evidenced Tessera grant."""
+    config = _config("viewer")
+    config["membership"]["by_user"] = {"user-1": ["viewer"]}
+    store = FakeStore(config, _policy("viewer"))
+    hass = FakeHass(users=[FakeUser("user-1", ["system-admin", "tessera:viewer"])])
+    admin = {"user-1": provenance} if provenance is not None else {}
+    store.runtime = {**default_runtime_data(), "admin": admin}
+    result = await (
+        compute_enforce_plan(hass, store)
+        if preflight
+        else compute_enforce_plan(hass, store, admin)
+    )
+    revoked = provenance in ("pending", "confirmed")
+    assert result["bindings"] == [
+        {
+            "user_id": "user-1",
+            "target_group_ids": (
+                ["tessera:viewer"] if revoked else ["system-admin", "tessera:viewer"]
+            ),
+        }
+    ]
+    assert result["admin_revocations"] == ({"user-1"} if revoked else set())
+    assert hass.auth.update_calls == 0
+    assert hass.auth._store.save_calls == 0

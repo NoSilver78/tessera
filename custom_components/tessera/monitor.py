@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import logging
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 from .compiler import CompiledPolicies, compile_policies
 from .linter import LintReport, empty_lint_report, lint_cross_role
 from .resolver import AreaEntityResolver
 from .schema import TesseraConfigData, TesseraPolicyData
 from .store import TesseraStore
+from .targets import EffectivePolicy, async_load_effective_policy
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
 
 LOGGER = logging.getLogger(__name__)
 
@@ -34,26 +38,29 @@ class MonitorPreview(TypedDict):
 
 
 async def compile_current(
+    hass: HomeAssistant,
     store: TesseraStore,
     resolver: AreaEntityResolver,
     *,
     config: TesseraConfigData | None = None,
-    policy: TesseraPolicyData | None = None,
+    effective: EffectivePolicy | None = None,
 ) -> CompiledPolicies:
     """Compile the current Tessera stores into an in-memory native policy.
 
     Args:
+        hass: Home Assistant instance supplying target identities.
         store: Tessera storage adapter.
         resolver: Area resolver used to expand policy area grants.
         config: Optional preloaded config store payload.
-        policy: Optional preloaded policy store payload.
+        effective: Optional preloaded, identity-filtered policy.
 
     Returns:
         Deterministic native Home Assistant policy projection.
     """
     config_data = config if config is not None else await store.async_load_config()
-    policy_data = policy if policy is not None else await store.async_load_policy()
-    return compile_policies(config_data, policy_data, resolver)
+    if effective is None:
+        effective = await async_load_effective_policy(hass, store)
+    return compile_policies(config_data, effective.policy, resolver)
 
 
 def monitor_preview(

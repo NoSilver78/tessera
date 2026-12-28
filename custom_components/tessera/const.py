@@ -12,6 +12,7 @@ STORAGE_VERSION: Final = 1
 CONFIG_STORAGE_KEY: Final = "tessera.config"
 POLICY_STORAGE_KEY: Final = "tessera.policy"
 STATE_STORAGE_KEY: Final = "tessera.state"
+RUNTIME_STORAGE_KEY: Final = "tessera.runtime"
 
 # Operating modes. These are the only accepted values; they are validated via
 # ``schema.MODES``. ``enforce`` writes only through the guarded E3 adapters.

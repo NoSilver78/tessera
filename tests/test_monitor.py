@@ -8,11 +8,18 @@ from typing import Any
 
 import custom_components.tessera as tessera_init
 import pytest
-from custom_components.tessera import DOMAIN, SERVICE_RECOMPILE
+from custom_components.tessera import DOMAIN, SERVICE_RECOMPILE, controller
 from custom_components.tessera.linter import empty_lint_report
 from custom_components.tessera.monitor import compile_current, monitor_preview
 from custom_components.tessera.schema import default_config_data, default_policy_data
 from custom_components.tessera.state import default_state_data
+from custom_components.tessera.targets import Markers, adopt_missing
+from custom_components.tessera.write_plan import NativeState, UserView
+from homeassistant.core import CoreState
+
+MARKERS = Markers(
+    {"living": "area-created"}, {}, {}, {"light.sofa": "registry-id"}, frozenset(), True
+)
 
 
 class FakeResolver:
@@ -51,9 +58,14 @@ class FakeStore:
         """Load empty recovery state."""
         return default_state_data()
 
-    async def async_save_config(self, config: dict[str, Any]) -> None:
-        """Persist fake config."""
-        self.config = config
+    async def async_load_runtime(self, *, strict_policy_read: bool = False) -> str:
+        """Load an empty runtime."""
+        return "missing"
+
+    async def async_set_mode_confirmed(self, mode: str) -> bool:
+        """Persist and confirm a mode change."""
+        self.config["mode"] = mode
+        return True
 
 
 class FakeServices:
@@ -83,7 +95,7 @@ class FakeBus:
         """Initialize the listener list."""
         self.listeners: list[tuple[str, Any]] = []
 
-    def async_listen(self, event_type: str, listener: Any) -> Any:
+    def async_listen(self, event_type: str, listener: Any, **_kwargs: Any) -> Any:
         """Record a listener and return its remover."""
         self.listeners.append((event_type, listener))
         return lambda: self.listeners.remove((event_type, listener))
@@ -95,6 +107,7 @@ class FakeHass:
     def __init__(self) -> None:
         """Initialize HA-like state."""
         self.bus = FakeBus()
+        self.state = CoreState.running
         self.data: dict[str, Any] = {}
         self.services = FakeServices()
 
@@ -102,6 +115,20 @@ class FakeHass:
     def auth(self) -> object:
         """Fail if monitor-mode wiring touches native auth."""
         raise AssertionError("hass.auth must not be touched in monitor wiring")
+
+
+@pytest.fixture(autouse=True)
+def allow_startup_auth_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provide an auth view without permitting other auth access."""
+
+    async def read(_controller: controller.ModeController) -> NativeState:
+        user = UserView("member", frozenset({"system-users"}), True, False, False)
+        return NativeState({}, (user,))
+
+    monkeypatch.setattr(controller.ModeController, "_read_native", read)
+    monkeypatch.setattr(
+        "custom_components.tessera.targets.read_markers", lambda _hass: MARKERS
+    )
 
 
 @dataclass(frozen=True)
@@ -158,7 +185,7 @@ def _policy() -> dict[str, Any]:
     policy["entity_overrides"] = {
         "light.sofa": {"viewer": {"read": True, "control": True}}
     }
-    return policy
+    return adopt_missing(policy, MARKERS)
 
 
 @pytest.mark.asyncio
@@ -166,7 +193,9 @@ async def test_compile_current_uses_store_and_resolver_fakes() -> None:
     """Current store payloads compile through the injected resolver."""
     store = FakeStore(_config(), _policy())
 
-    compiled = await compile_current(store, FakeResolver({"living": ("light.sofa",)}))
+    compiled = await compile_current(
+        FakeHass(), store, FakeResolver({"living": ("light.sofa",)})
+    )
 
     assert compiled == {
         "viewer": {
@@ -208,7 +237,7 @@ def test_monitor_preview_summarizes_counts_without_entity_dump() -> None:
 async def test_setup_entry_mode_off_does_not_compile_or_log(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Off mode loads only config and does not compile or log a preview."""
+    """Off mode reads the policy for migration without building a preview."""
     store = FakeStore(_config("off"), _policy())
     hass = FakeHass()
 
@@ -223,13 +252,13 @@ async def test_setup_entry_mode_off_does_not_compile_or_log(
     assert await tessera_init.async_setup_entry(hass, FakeEntry("entry-1")) is True
 
     assert store.config_loads == 1
-    assert store.policy_loads == 0
+    assert store.policy_loads == 1
     assert "compiled" not in hass.data[DOMAIN]["entry-1"]
     assert "Tessera monitor preview" not in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_setup_entry_mode_monitor_compiles_preview_and_never_touches_auth(
+async def test_setup_entry_mode_monitor_compiles_preview_without_auth_writes(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Monitor mode compiles into hass.data and logs only redacted counts."""
@@ -247,6 +276,7 @@ async def test_setup_entry_mode_monitor_compiles_preview_and_never_touches_auth(
     assert await tessera_init.async_setup_entry(hass, FakeEntry("entry-1")) is True
 
     entry_data = hass.data[DOMAIN]["entry-1"]
+    assert entry_data["status"]["effective"] == "monitor"
     assert entry_data["compiled"] == {
         "viewer": {
             "entities": {"entity_ids": {"light.sofa": {"read": True, "control": True}}}
@@ -267,7 +297,9 @@ async def test_setup_entry_mode_enforce_blocked_fails_safe_to_monitor(
     hass = FakeHass()
     issues: list[tuple[str, str]] = []
 
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
+    async def fake_compute(
+        _hass: Any, _store: Any, _admin: Any, **_kwargs: Any
+    ) -> dict[str, Any]:
         return {
             "groups": [],
             "bindings": [],
@@ -277,14 +309,14 @@ async def test_setup_entry_mode_enforce_blocked_fails_safe_to_monitor(
             "block_detail": ["blocked"],
         }
 
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
+    def fake_issue(_hass: Any, _domain: str, _issue_id: str, **kwargs: Any) -> None:
+        issues.append(
+            (kwargs["translation_key"], kwargs["translation_placeholders"]["reason"])
+        )
 
     monkeypatch.setattr(tessera_init, "TesseraStore", lambda hass: store)
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
+    monkeypatch.setattr(controller, "compute_enforce_plan", fake_compute)
+    monkeypatch.setattr(controller.ir, "async_create_issue", fake_issue)
     monkeypatch.setattr(
         tessera_init.AreaEntityResolver,
         "from_hass",
@@ -304,7 +336,7 @@ async def test_setup_entry_mode_enforce_blocked_fails_safe_to_monitor(
     }
     assert entry_data["preview"]["control_total"] == 1
     assert entry_data["preview"]["lint"]["conflicts_total"] == 0
-    assert issues == [(tessera_init.REPAIR_ENFORCE_FAIL_SAFE, "blocked:d9")]
+    assert issues == [(controller.REPAIR_ENFORCE_FAIL_SAFE, "blocked:d9")]
     assert "Tessera monitor preview" in caplog.text
     assert "light.sofa" not in caplog.text
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from copy import deepcopy
-from typing import Any, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 from .const import MODE_MONITOR, MODES, STORAGE_VERSION
 
@@ -29,6 +29,7 @@ class MembershipData(TypedDict):
 
     by_user: dict[str, list[str]]
     by_group: dict[str, list[str]]
+    managed: NotRequired[dict[str, list[str]]]
 
 
 class D9AckData(TypedDict):
@@ -161,6 +162,20 @@ def validate_config_data(data: object) -> TesseraConfigData:
             membership_raw.get("by_group"), "config.membership.by_group"
         ),
     }
+    if "managed" in membership_raw:
+        managed = _validate_membership_map(
+            membership_raw["managed"], "config.membership.managed"
+        )
+        if any(
+            set(roles) - set(membership["by_user"].get(user, ()))
+            for user, roles in managed.items()
+        ):
+            raise TesseraSchemaError(
+                "config.membership.managed must be a subset of by_user"
+            )
+        membership["managed"] = {
+            user: roles for user, roles in managed.items() if roles
+        }
 
     return {
         "version": STORAGE_VERSION,

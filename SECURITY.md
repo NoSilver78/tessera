@@ -32,16 +32,35 @@ dich auf Wunsch in den Release Notes.
 
 ## Bekannte Grenzen (kein Bug — by design dokumentiert)
 
-Diese Punkte sind **bekannt und dokumentiert**; bitte melde sie nicht als neue Lücke (Verbesserungs-
-ideen sind aber willkommen):
+Tessera hilft, Fehlbedienung in einem Haushalt zu vermeiden. Für eine Trennung vertraulicher
+Daten sind getrennte Home-Assistant-Instanzen nötig.
 
-- **Leak-Pfade:** `render_template` / Template-Sensoren, Logbook/History und Assist/Conversation
-  können HA-intern die Permission-Schicht teilweise umgehen. Tessera ist **keine** vollständige
-  Daten-Isolation (siehe [README](README.md#dokumentierte-leak-pfade-bekannte-grenzen)).
-- **`change` ist global:** bildet HAs `is_admin` ab, nicht bereichs-scoped.
-- **Private HA-APIs:** Tessera schreibt teils über nicht-öffentliche Auth-APIs; ein HA-Upgrade kann
-  sie brechen. Schutz über den Laufzeit-Guard auf die exakt getestete HA-Version + Fallback auf
-  `monitor` (siehe [docs/MAINTENANCE.md](docs/MAINTENANCE.md)).
+- **Lesen.** Die Entitätsrechte decken Kamera, Vorlagen (Templates), Logbuch, Statistik, Medien,
+  Registries, Assist und Dashboard-Inhalte über WebSocket nur eingeschränkt ab. Home Assistant filtert
+  den Verlauf (History) nach dem Leserecht der jeweiligen Entität.
+- **Bedienen.** Für das Verschieben von To-do-Einträgen gelten die Entitätsrechte nur eingeschränkt.
+  Skripte können ohne Prüfung der Entitätsrechte starten. Dienste ohne Entitätsziel
+  können außerhalb der Entitätsprüfung liegen.
+- **Automationen und Verbindungen.** Automationen laufen ohne den Bezug zum auslösenden
+  Nutzerkonto. Nach einem Entzug können offene Verbindungen weiter bestehen.
+- **HA-eigene Rechte.** Eigentümer und HA-Administratoren haben globalen Zugriff. Auch eine
+  Tessera-Rolle mit `is_admin` vergibt instanzweite Admin-Rechte. Die HA-Gruppe `system-read-only`
+  behält ihr globales Leserecht, unabhängig von der Matrix. Panel und Vorabprüfung zählen
+  betroffene verwaltete Konten.
+- **Zwischen Änderungen.** Bisherige Rechte können bis zur nächsten bestätigten Anwendung weiter
+  gelten. Bei blockierter Aktualisierung eines laufenden `enforce` meldet Tessera `stale`.
+  Entzüge und neue Konten können noch unberücksichtigt sein.
+
+- **Abgleich mit Authentik.** Wer Authentik verwaltet, verwaltet über die zugeordneten
+  Gruppen auch Tessera-Rechte. Bei vorhandenen Konten kann es bis zum nächsten Lauf
+  bis zu fünf Minuten dauern. Der Entzug braucht einen bestätigenden Abruf und wird
+  mit der nächsten bestätigten Anwendung wirksam. Gelöschte Konten brauchen zwei
+  erfolgreiche Läufe. Fehler oder eine ausstehende Freigabe können den Entzug verzögern.
+  Offene Sitzungen bleiben bestehen. Ohne weitere Rollen greifen für von Tessera
+  verwaltete Nutzer die leeren Standardrechte. Eigene Home-Assistant-Rechte bleiben bestehen.
+
+- **Private HA-APIs.** Der Versions-Guard sperrt neue Enforce-Schreibvorgänge auf unvalidierten
+  HA-Linien. Für den Rückweg verwendet Tessera die öffentliche Auth-API.
 
 ## D9-Vorprüfung (Enforce-Gate) — Sicherheitsmodell
 
@@ -69,15 +88,16 @@ Custom-Components. Ihr Zweck ist **Konflikt-Vermeidung**, kein Malware-Sandbox:
 
 ## Unterstützte Versionen
 
-Tessera ist in aktiver Vor-Release-Entwicklung. Bis zum ersten stabilen Release wird **nur der
-aktuelle `main`-Stand** mit Sicherheitsfixes versorgt. Die aktuell validierte HA-**Feature-Linie** ist
-**2026.7** (2026.7.x; validiert auf 2026.7.1), im Code-Guard `SUPPORTED_HA_AUTH_FEATURE` verankert
-(`YEAR.MONTH`-Match — die Ebene, auf der HA Auth-Store-Breaking-Changes ausliefert): Jedes Patch
-innerhalb der Linie wird akzeptiert; auf einem **anderen Monats-Release** blockiert der Laufzeit-Guard
-den `enforce`-Schreibpfad fail-closed und hält Tessera im read-only `monitor`-Zustand — das ist der
-**aktive** Schutz. Ein zusätzlicher
-`hacs.json`-Pin (`homeassistant`) ist derzeit **nicht** gesetzt (die HACS-Validierung lehnte den Wert
-als künftiges Minimum ab) und kann beim Public-Flip als optionale zweite Hürde nachgezogen werden.
+Sicherheitskorrekturen erfolgen im aktuellen Entwicklungsstand. Tessera akzeptiert für
+`enforce` die Home-Assistant-Monatslinien **2026.7 bis 2026.12** einschließlich ihrer
+Patchversionen. Zuletzt validiert wurde **2026.12.0**. Der Laufzeit-Guard prüft
+`SUPPORTED_HA_AUTH_FEATURES` und blockiert neue Enforce-Schreibvorgänge auf ungeprüften Linien.
+
+Bereits angewandte Rechte können dabei weiter gelten. Tessera kann auf Anforderung die Bindungen
+über die öffentliche Auth-API lösen, sofern die Zielgruppen vorhanden sind. Prüfe die Rechte auf
+einer ungeprüften Linie nach dem nächsten HA-Neustart. Tessera verzichtet auf einen zusätzlichen HACS-Versionspin, damit der Guard im Betrieb greift
+und der Rückweg verfügbar bleibt. Details stehen
+in der [Wartungsdoku](docs/MAINTENANCE.md#schutzschichten).
 
 ## Verantwortungsvolle Offenlegung
 

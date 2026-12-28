@@ -1,8 +1,8 @@
 # Roadmap
 
 Dieses Dokument beschreibt **wohin Tessera will**, **wo es gerade steht** und **was noch zu tun
-ist**. Stand: **2026-11-26** (v0.9.5 — im HACS-Default-Store; HA-Linien 2026.7–2026.11
-validiert, 2026.12 steht aus).
+ist**. Stand **28. Dezember 2026** (v0.10.0 · im HACS-Default-Store · HA-Linien 2026.7–2026.12
+validiert).
 Es ist bewusst ehrlich — auch über offene Flanken (siehe ganz unten).
 
 ## Vision
@@ -31,7 +31,7 @@ Store (Source of Truth, PAP)
 - **Allow-only** — Policies *gewähren*, sie *verbieten* nicht (Spezialisierung statt Deny).
 - **Pflege-Ebene Bereich × Rolle** als Primärfall (~90 %); der Compiler expandiert Bereiche zu den
   konkreten Entity-IDs.
-- **Drei Modi:** `off` / `monitor` (read-only) / `enforce` (schreibt) — Default nicht-eingreifend.
+- **Drei Modi:** `off` löst Bindungen, `monitor` zeigt nach einem gegebenenfalls nötigen Rückweg die Vorschau, `enforce` wendet Rechte an. Default ist die Vorschau.
 
 ## Phasen & Status
 
@@ -59,17 +59,19 @@ geführt — und seit E3.5 (Phase 3) im Setup-Pfad verdrahtet:
   Orphan-Erkennung; Owner/System-Konten unangetastet.
 - **Write + Guards** — `tessera:<rolle>`-Gruppen schreiben + User rebinden, mit allow-only-Assertion
   am Choke-Point und **Lockout-Precheck vor jedem Write**.
-- **Restore / Recovery / Journal** — unveränderlicher Pre-Install-Snapshot, Restore auf den
-  Ursprungszustand, Two-Phase-Journal für Crash-Recovery.
+- **Restore / Recovery / Journal** — Pre-Install-Snapshot für den Rückweg. Der neue Runtime-Store
+  führt Apply und Restore getrennt und prüft den Abschluss. Ein fehlgeschlagener Apply geht auf
+  seinen vorherigen Stand zurück.
 
 ### 🚧 Phase 3 — Verdrahtung & Validierung *(Verdrahtung erledigt, Praxis-Validierung offen)*
 
 > Die Codes `E3.x` sind interne Schritt-Bezeichner unseres Bauprozesses (hier: die Verdrahtung der oben gebauten Teile).
 - **E3.5 — Verdrahtung:** ✅ `mode=enforce` löst die Sequenz tatsächlich aus (compute → Snapshot →
-  Journal → apply → clear; beim Start → Recovery-Entscheidung → ggf. Restore; jeder Fehler → fail-safe
-  auf `monitor`).
-- **Dev-E2E:** ⏳ echter Schreib-Zyklus gegen eine **separate Dev-Instanz** (nie Produktiv): enforce
-  setzen → native Gruppen/Bindungen verifizieren → zurücknehmen → Restore verifizieren.
+  Journal → apply → clear. Beim Start wird über die Wiederaufnahme entschieden). Ein blockierter
+  Erst-Apply kann auf `monitor` zurückfallen. Bei laufendem `enforce` bleibt der Stand bestehen
+  und Tessera meldet `stale`.
+- **Dev-E2E:** ✅ Schreib-Zyklus gegen die separate Dev-Instanz durchgeführt. Der erneute
+  Abnahmelauf für Apply, Restore und neue Oberfläche steht aus.
 - **Soak:** über längere Zeit auf der Dev-Instanz laufen lassen.
 - **Dogfood:** auf einer echten, eigenen Instanz betreiben — überlebt es ein HA-Update ohne
   Vorfall?
@@ -105,28 +107,32 @@ geführt — und seit E3.5 (Phase 3) im Setup-Pfad verdrahtet:
 - [x] **Der Vorlauf hat sich zum ersten Mal bewährt** (26.11.2026): HA veröffentlichte `2026.12.0b0`
       am 25.11., der Nightly wurde in derselben Nacht rot und CI hat
       [#76](https://github.com/NoSilver78/tessera/issues/76) selbst angelegt — rund eine Woche vor
-      HAs Liefertermin, statt wie bisher danach. Der Diff ist gefahren, die Linie noch nicht
-      validiert.
-- [ ] **Soak-Phase + erste Dogfood-Instanz** — der größte offene Punkt: `enforce` ist gebaut,
+      HAs Liefertermin, statt wie bisher danach. Der Diff wurde gegen das stabile Release wiederholt, die Linie ist seit v0.9.6 validiert.
+- [ ] **Soak-Phase + weitere Dogfood-Setups** — der größte offene Punkt: `enforce` ist gebaut,
       gegated, verdrahtet und dev-erprobt, aber nicht über Zeit in der Praxis bewiesen.
 - [ ] `SECURITY.md`-Kanal + Private Vulnerability Reporting scharfschalten.
 - [x] **Erste echte Community-Signale sind da** (Stand 26.11.2026: 2 Stars, 1 Fork, vier Issues von
       drei verschiedenen Leuten, darunter ein echter Bug-Report zum Versions-Guard, #71). Die
       Durststrecke nach dem Store-Eintritt ist damit vorbei; die **Breite** für einen Soak ist es
       noch nicht.
-- [ ] HA **2026.12** validieren und v0.9.6 schneiden — Termin: HAs Release vermutlich am 2.12.
-      Aufgabe übergeben in `exchange/2026-11-26/ha-2026-12-codex-tasks-claude-2026-11-26.md`.
+- [x] HA **2026.12** validiert und v0.9.6 veröffentlicht.
+- [x] **Abnahme der neuen Wiederherstellung und Statusanzeige** (v0.10.0): Upgrade mit laufendem
+      `enforce`, Abbruch während Apply und `off`, beschädigte Dateien und Entfernen auf echten
+      Instanzen mit HA 2026.7.0 und 2026.12.3 geprüft.
+- [x] **Rollen aus Authentik-Gruppen** (v0.10.0): Probelauf und Abgleich, standardmäßig aus.
+- [ ] **Praxiserfahrung mit dem Authentik-Abgleich** sammeln. Geprüft ist er gegen ein
+      nachgebautes Authentik, das Lesen auch gegen ein echtes.
 
 ## Backlog / später
 
-- **`by_group`-Pfad (Authentik/OIDC):** Rollen-Mitgliedschaft additiv aus IdP-Gruppen — derzeit
-  **inert**, bis der Roh-Claim-Seitenkanal verlässlich nachgewiesen ist.
+- **Weitere Verzeichnisse:** LDAPS als zweite Quelle für Gruppen. Das alte Feld `by_group` bleibt
+  ohne Wirkung; Authentik-Gruppen laufen über den Abgleich.
 - **Klick-UI für die letzten Konfig-Lücken** (Audit v0.9.0, siehe GUIDE → *Konfigurationsreferenz*):
   (a) `is_admin`-Feld im „Add role"-Flow, (b) `tessera.set_entity_override`-Service + Panel-Board für
   Einzel-Entity-Rechte (heute nur `import`), (c) Nutzer→Rollen-Mitgliedschaft per Options-Flow/Panel
   (heute nur Service/`import`). Das Modell setzt alles durch — nur die Editier-UI fehlt.
 - **Options-Flow für Floor-/Label-Grants** (heute Panel + Service; nur Area-Grants zusätzlich im Flow).
-- **Mitigations-Ideen** für die dokumentierten Leak-Pfade (Template/Logbook/Assist).
+- **Mitigations-Ideen** für die dokumentierten Leak-Pfade (siehe [Sicherheitsrichtlinie](SECURITY.md#bekannte-grenzen-kein-bug--by-design-dokumentiert)).
 
 ## Offene Flanken (ehrlich)
 
@@ -135,7 +141,7 @@ können** (→ [CONTRIBUTING.md](CONTRIBUTING.md)):
 
 1. **Private-API-Abhängigkeit** — der Auth-Store-Schreibpfad nutzt teils nicht-öffentliche HA-APIs.
    Größtes Dauer-Risiko: ein HA-Release kann sie brechen. Gegenmittel: Laufzeit-Guard auf die
-   validierten Feature-Linien mit Fallback auf `monitor`, ein nachvollziehbares **Diff-Protokoll**
+   validierten Feature-Linien, Status `stale` bei laufender Durchsetzung, ein nachvollziehbares **Diff-Protokoll**
    pro Linie ([docs/MAINTENANCE.md](docs/MAINTENANCE.md)), Contract-Tests + `mypy --strict` pro
    Linie in CI und ein **nightly Lauf gegen die HA-Pre-Release**. Damit ist das Tracking vom
    Nachlauf in den Vorlauf gedreht — Dauer-Arbeit bleibt es trotzdem, und 2026.9 hat gezeigt, dass
@@ -143,11 +149,11 @@ können** (→ [CONTRIBUTING.md](CONTRIBUTING.md)):
    Auth-Store. Beim Schema-Import ruht Tessera bewusst auf HAs `voluptuous`-Shim statt auf
    `probatio` — akzeptiertes Risiko mit benannten Auslösern, siehe
    [ADR 0006](decisions/0006-schema-library-compat-over-migration.md).
-2. **Leak-Pfade** — `render_template`, Logbook/History und Assist können die Permission-Schicht
-   teilweise umgehen (siehe README). Tessera dokumentiert das ehrlich, schließt es aber nicht.
-3. **Enforce noch nicht in der Praxis bewiesen** — die Maschinerie ist gebaut, gegated und verdrahtet
-   (schreibt bei `mode=enforce`), aber der echte End-to-End-Lauf + Soak + Dogfood stehen aus. Bis
-   dahin: read-only `monitor` vertrauen.
+2. **Leak-Pfade** — einige HA-Oberflächen und Aktionen werden von Entitätsrechten nur eingeschränkt
+   erfasst. Der Verlauf wird nach Leserecht gefiltert. Die [Sicherheitsrichtlinie](SECURITY.md#bekannte-grenzen-kein-bug--by-design-dokumentiert)
+   nennt die Grenzen.
+3. **Enforce braucht mehr Praxiserprobung** — Dev-E2E und laufender Eigenbetrieb sind belegt.
+   Breiter Soak steht aus.
 4. **`change` ist global** — die Stufe `change` bildet HAs `is_admin` ab und ist nicht
    bereichs-scoped (HA-Limit, kein Tessera-Bug).
 5. **Single-Writer-Annahme** beim State/Journal — heute durch einen Lock gedeckt (ein Apply-Lauf pro

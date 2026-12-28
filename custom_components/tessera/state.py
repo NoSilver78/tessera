@@ -1,12 +1,10 @@
-"""Secret-free persistent recovery state for E3.4 restore."""
+"""Validate the pre-install snapshot and legacy apply marker."""
 
 from __future__ import annotations
 
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, TypedDict
 
-from .auth_adapter import AuthRecoverySnapshot, UserGroupSnapshot
-
-StartupRecoveryDecision = Literal["reapply", "rollback", "none"]
+from .auth_adapter import AuthRecoverySnapshot
 
 
 class TesseraStateError(ValueError):
@@ -63,34 +61,6 @@ def snapshot_to_state_data(snapshot: AuthRecoverySnapshot) -> PreInstallSnapshot
             for user in snapshot.users
         ]
     }
-
-
-def snapshot_from_state_data(
-    snapshot: PreInstallSnapshotData,
-) -> AuthRecoverySnapshot:
-    """Convert persistent state data to an in-memory recovery snapshot."""
-    return AuthRecoverySnapshot(
-        users=tuple(
-            UserGroupSnapshot(user["user_id"], tuple(user["group_ids"]))
-            for user in snapshot["users"]
-        )
-    )
-
-
-def decide_startup_recovery(
-    state: TesseraStateData | dict[str, Any],
-) -> StartupRecoveryDecision:
-    """Return a startup recovery decision.
-
-    Startup recovery is wired (setup calls this on load). If a two-phase apply
-    journal is left open, the conservative choice is ``rollback`` to the
-    immutable ``pre_install_snapshot`` rather than trying to infer whether a
-    half-apply is safe to re-apply.
-    """
-    validated = validate_state_data(cast(dict[str, Any], state))
-    if validated["apply_in_progress"]:
-        return "rollback"
-    return "none"
 
 
 def _validate_snapshot_data(data: object) -> PreInstallSnapshotData:

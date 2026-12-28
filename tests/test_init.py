@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import custom_components.tessera as tessera_init
@@ -11,6 +14,7 @@ import pytest
 import voluptuous as vol
 from custom_components.tessera import (
     DATA_ACK_SERVICES_REGISTERED,
+    DATA_CLEAR_SUSPENDED_GRANTS_REGISTERED,
     DATA_FLOOR_GRANT_SERVICE_REGISTERED,
     DATA_IMPORT_SERVICE_REGISTERED,
     DATA_LABEL_GRANT_SERVICE_REGISTERED,
@@ -20,6 +24,7 @@ from custom_components.tessera import (
     DATA_SET_MODE_SERVICE_REGISTERED,
     DOMAIN,
     SERVICE_ACK_COMPONENT,
+    SERVICE_CLEAR_SUSPENDED_GRANTS,
     SERVICE_IMPORT,
     SERVICE_PREFLIGHT,
     SERVICE_RECOMPILE,
@@ -28,18 +33,26 @@ from custom_components.tessera import (
     SERVICE_SET_LABEL_GRANT,
     SERVICE_SET_MEMBERSHIP,
     SERVICE_SET_MODE,
+    controller,
 )
 from custom_components.tessera.auth_adapter import (
     AuthRecoverySnapshot,
     UserGroupSnapshot,
 )
+from custom_components.tessera.mode_manager import _blocked
+from custom_components.tessera.native_writer import NativeWriter
 from custom_components.tessera.schema import (
     TesseraSchemaError,
     default_config_data,
     default_policy_data,
 )
-from custom_components.tessera.state import default_state_data, snapshot_to_state_data
+from custom_components.tessera.state import default_state_data
+from custom_components.tessera.store import TesseraStore, mutation_lock
+from custom_components.tessera.targets import Markers, read_markers
+from custom_components.tessera.write_plan import Bind, RemoveGroup, SetPolicy, UserView
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
+from homeassistant.helpers import issue_registry as ir
 
 
 class FakeServices:
@@ -77,7 +90,7 @@ class FakeBus:
         """Initialize the listener list."""
         self.listeners: list[tuple[str, Any]] = []
 
-    def async_listen(self, event_type: str, listener: Any) -> Any:
+    def async_listen(self, event_type: str, listener: Any, **_kwargs: Any) -> Any:
         """Record a listener and return its remover."""
         self.listeners.append((event_type, listener))
         return lambda: self.listeners.remove((event_type, listener))
@@ -89,6 +102,7 @@ class FakeHass:
     def __init__(self) -> None:
         """Initialize HA-like state."""
         self.bus = FakeBus()
+        self.state = CoreState.running
         self.data: dict[str, Any] = {}
         self.services = FakeServices()
 
@@ -96,6 +110,51 @@ class FakeHass:
     def auth(self) -> object:
         """Fail if setup lifecycle touches native auth."""
         raise AssertionError("hass.auth must not be touched")
+
+
+def _applied_status(mode: controller.Mode = "monitor") -> controller.EntryStatus:
+    return {
+        "desired_mode": mode,
+        "effective": "enforced" if mode == "enforce" else mode,
+        "reason": None,
+        "last_commit_at": None,
+        "retry_at": None,
+        "suspended": 0,
+        "unidentified": 0,
+        "admin_unclear": 0,
+        "users_without_group": 0,
+        "global_read_users": 0,
+    }
+
+
+@pytest.fixture
+def _status_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate translated service failures from the HA loader in service doubles."""
+
+    async def placeholders(_hass: Any, effective: str, reason: str) -> dict[str, str]:
+        return {"effective": f"({effective})", "reason": f"({reason})"}
+
+    monkeypatch.setattr(tessera_init, "status_placeholders", placeholders)
+
+
+@pytest.fixture(autouse=True)
+def _fake_registry_markers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Supply marker data for service doubles and keep real HA registry reads."""
+
+    def markers(hass: Any) -> Markers:
+        if isinstance(hass, FakeHass):
+            return Markers(
+                {"ug_zimmer": "area-created"},
+                {key: key for key in ("eg", "og", "new_floor", "f")},
+                {"cozy": "label-created"},
+                {},
+                frozenset(),
+                True,
+            )
+        return read_markers(hass)
+
+    monkeypatch.setattr(tessera_init, "read_markers", markers)
+    monkeypatch.setattr("custom_components.tessera.targets.read_markers", markers)
 
 
 class FakeHttp:
@@ -156,6 +215,11 @@ class AuthHass(FakeHass):
         self._auth = FakeAuth(users)
 
     @property
+    def loop(self) -> asyncio.AbstractEventLoop:
+        """Expose the loop so the controller can schedule retries."""
+        return asyncio.get_running_loop()
+
+    @property
     def auth(self) -> FakeAuth:
         """Return fake auth."""
         return self._auth
@@ -168,6 +232,10 @@ class RaisingStore:
         """Load an empty recovery state."""
         return default_state_data()
 
+    async def async_load_runtime(self, *, strict_policy_read: bool = False) -> str:
+        """Return no committed runtime for this store fixture."""
+        return "missing"
+
     async def async_load_config(self) -> dict[str, Any]:
         """Raise a schema-like failure without exposing message details."""
         raise TesseraSchemaError("private-ish entity light.private")
@@ -176,9 +244,17 @@ class RaisingStore:
 class OffStore:
     """Store double that keeps setup in off mode."""
 
+    async def async_load_policy(self) -> dict[str, Any]:
+        """Return the empty policy for target migration."""
+        return default_policy_data()
+
     async def async_load_state(self) -> dict[str, Any]:
         """Load an empty recovery state."""
         return default_state_data()
+
+    async def async_load_runtime(self, *, strict_policy_read: bool = False) -> str:
+        """Return no committed runtime for this store fixture."""
+        return "missing"
 
     async def async_load_config(self) -> dict[str, Any]:
         """Load a minimal off-mode config."""
@@ -214,6 +290,11 @@ class E35Store:
         """Persist fake config."""
         self.config = deepcopy(config)
 
+    async def async_save_config_confirmed(self, config: dict[str, Any]) -> bool:
+        """Confirm the in-memory service store through its read path."""
+        await self.async_save_config(config)
+        return await self.async_load_config() == config
+
     async def async_load_policy(self) -> dict[str, Any]:
         """Load fake policy."""
         return self.policy
@@ -222,49 +303,14 @@ class E35Store:
         """Load fake recovery state."""
         return deepcopy(self.state)
 
-    async def async_set_pre_install_snapshot(
-        self, snapshot: AuthRecoverySnapshot
-    ) -> dict[str, Any]:
-        """Record immutable snapshot write."""
-        self.events.append("set_snapshot")
-        self.state["pre_install_snapshot"] = snapshot_to_state_data(snapshot)
-        return deepcopy(self.state)
+    async def async_load_runtime(self, *, strict_policy_read: bool = False) -> str:
+        """Return a missing runtime for service tests."""
+        return "missing"
 
-    async def async_mark_apply_in_progress(
-        self, snapshot: AuthRecoverySnapshot
-    ) -> dict[str, Any]:
-        """Record journal open."""
-        self.events.append("mark")
-        if self.state["pre_install_snapshot"] is None:
-            self.state["pre_install_snapshot"] = snapshot_to_state_data(snapshot)
-        self.state["apply_in_progress"] = True
-        return deepcopy(self.state)
-
-    async def async_clear_apply_in_progress(self) -> dict[str, Any]:
-        """Record journal clear."""
-        self.events.append("clear")
-        self.state["apply_in_progress"] = False
-        return deepcopy(self.state)
-
-    async def async_extend_pre_install_snapshot(
-        self, additions: AuthRecoverySnapshot
-    ) -> dict[str, Any]:
-        """Record adding users the snapshot does not know yet."""
-        self.events.append("extend_snapshot")
-        known = {
-            user["user_id"] for user in self.state["pre_install_snapshot"]["users"]
-        }
-        for user in snapshot_to_state_data(additions)["users"]:
-            if user["user_id"] not in known:
-                self.state["pre_install_snapshot"]["users"].append(user)
-        return deepcopy(self.state)
-
-    async def async_clear_pre_install_snapshot(self) -> dict[str, Any]:
-        """Record snapshot drop after a successful restore."""
-        self.events.append("clear_snapshot")
-        assert self.state["apply_in_progress"] is False
-        self.state["pre_install_snapshot"] = None
-        return deepcopy(self.state)
+    async def async_set_mode_confirmed(self, mode: str) -> bool:
+        """Record a confirmed mode change."""
+        await self.async_save_config({**self.config, "mode": mode})
+        return True
 
 
 class AckStore(E35Store):
@@ -379,6 +425,7 @@ class FakeEntry:
 
     entry_id: str
     unload_callbacks: list[Any] = field(default_factory=list, compare=False)
+    disabled_by: str | None = None
 
     def async_on_unload(self, func: Any) -> None:
         """Record an unload callback, like ConfigEntry.async_on_unload."""
@@ -427,7 +474,7 @@ async def test_setup_entry_falls_back_to_monitor_on_compile_error(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Internal compile failures load the entry in a safe monitor state."""
-    hass = FakeHass()
+    hass = AuthHass([])
 
     monkeypatch.setattr(tessera_init, "TesseraStore", lambda _hass: RaisingStore())
 
@@ -436,12 +483,14 @@ async def test_setup_entry_falls_back_to_monitor_on_compile_error(
     entry_data = hass.data[DOMAIN]["entry-1"]
     assert "compiled" not in entry_data
     assert "preview" not in entry_data
-    assert entry_data["mode"] == "monitor"
+    assert entry_data["status"]["effective"] == "unknown"
+    assert entry_data["status"]["retry_at"] is not None
     assert hass.data[DOMAIN][DATA_SERVICE_REGISTERED] is True
     assert (DOMAIN, SERVICE_RECOMPILE) in hass.services.handlers
-    assert "Tessera mode handling failed for entry entry-1" in caplog.text
+    assert "Tessera mode handling failed" in caplog.text
     assert "TesseraSchemaError" in caplog.text
     assert "light.private" not in caplog.text
+    await entry_data["controller"].shutdown()
 
 
 @pytest.mark.asyncio
@@ -461,7 +510,7 @@ async def test_setup_entry_wires_auto_recompile_as_a_coroutine_job(
     entry = FakeEntry("entry-1")
     captured: dict[str, Any] = {}
 
-    def fake_setup(_hass: Any, on_unload: Any, recompile: Any) -> None:
+    def fake_setup(_hass: Any, on_unload: Any, recompile: Any, **_kwargs: Any) -> None:
         captured["on_unload"] = on_unload
         captured["recompile"] = recompile
 
@@ -503,6 +552,7 @@ async def test_unload_entry_keeps_bucket_and_removes_service_after_last_entry(
     assert DATA_FLOOR_GRANT_SERVICE_REGISTERED not in hass.data[DOMAIN]
     assert DATA_LABEL_GRANT_SERVICE_REGISTERED not in hass.data[DOMAIN]
     assert DATA_IMPORT_SERVICE_REGISTERED not in hass.data[DOMAIN]
+    assert DATA_CLEAR_SUSPENDED_GRANTS_REGISTERED not in hass.data[DOMAIN]
     assert DATA_PREFLIGHT_SERVICE_REGISTERED not in hass.data[DOMAIN]
     assert DATA_SET_MODE_SERVICE_REGISTERED not in hass.data[DOMAIN]
     assert hass.services.removed == [
@@ -513,6 +563,7 @@ async def test_unload_entry_keeps_bucket_and_removes_service_after_last_entry(
         (DOMAIN, SERVICE_SET_FLOOR_GRANT),
         (DOMAIN, SERVICE_SET_LABEL_GRANT),
         (DOMAIN, SERVICE_IMPORT),
+        (DOMAIN, SERVICE_CLEAR_SUSPENDED_GRANTS),
         (DOMAIN, SERVICE_PREFLIGHT),
         (DOMAIN, SERVICE_SET_MODE),
     ]
@@ -528,7 +579,7 @@ async def test_compile_for_mode_safely_drops_stale_projection(
     test proves they are *removed* (not merely absent), catching a regression
     that left a stale projection behind on the fail-safe-to-monitor path.
     """
-    hass = FakeHass()
+    hass = AuthHass([])
     entry_data: dict[str, Any] = {
         "store": RaisingStore(),
         "compiled": {"STALE": 1},
@@ -539,54 +590,84 @@ async def test_compile_for_mode_safely_drops_stale_projection(
 
     assert "compiled" not in entry_data
     assert "preview" not in entry_data
-    assert "Tessera mode handling failed for entry entry-1" in caplog.text
+    assert "Tessera mode handling failed" in caplog.text
+    await entry_data["controller"].shutdown()
 
 
-def _snapshot() -> AuthRecoverySnapshot:
-    """Return a stable pre-install recovery snapshot."""
-    return AuthRecoverySnapshot(users=(UserGroupSnapshot("admin", ("system-admin",)),))
+@pytest.fixture
+def hass_config_dir(hass_tmp_config_dir: str) -> str:
+    """Isolate Home Assistant's storage for the native wiring tests."""
+    return hass_tmp_config_dir
 
 
-def _clean_plan() -> dict[str, Any]:
-    """Return a minimal non-blocked enforce plan."""
-    return {
-        "groups": [],
-        "bindings": [],
-        "orphan_group_ids": [],
-        "blocked": False,
-        "block_reason": None,
-        "block_detail": [],
-    }
+@pytest.fixture
+def isolated_hass(hass: HomeAssistant, hass_tmp_config_dir: str) -> HomeAssistant:
+    """Require a temporary Home Assistant fixture before auth writes."""
+    assert hass.config.config_dir == hass_tmp_config_dir, "FAIL_TARGET_ISOLATION"
+    return hass
 
 
-def _apply_result(status: str, refused_reason: str | None = None) -> dict[str, Any]:
-    """Return a minimal apply result."""
-    return {
-        "status": status,
-        "refused_reason": refused_reason,
-        "groups_written": [],
-        "bindings_written": [],
-        "orphan_group_ids_removed": [],
-        "detail": [],
-    }
+async def _native_entry(
+    hass: HomeAssistant, *, mode: str = "enforce", live: bool = False
+) -> tuple[TesseraStore, Any, dict[str, Any]]:
+    """Prepare a fixture entry with a real recoverable HA user."""
+    await hass.auth.async_create_user("admin", group_ids=["system-admin"])
+    user = await hass.auth.async_create_user("member", group_ids=["system-users"])
+    store = TesseraStore(hass)
+    config = default_config_data()
+    config["mode"] = mode
+    await store.async_save_config(config)
+    entry_data = {"store": store}
+    hass.data.setdefault(DOMAIN, {})["entry-1"] = entry_data
+    if live:
+        assert (await _run_entry(hass, entry_data))["effective"] == "enforced"
+    return store, user, entry_data
 
 
-def _patch_noop_adapters(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep E3.5 wiring tests HA-free."""
-    monkeypatch.setattr(tessera_init, "AuthPolicyStoreAdapter", lambda _hass: object())
-    monkeypatch.setattr(tessera_init, "UserBindingAdapter", lambda _hass: object())
+async def _run_entry(
+    hass: HomeAssistant, entry_data: dict[str, Any], *, trigger: str = "change"
+) -> Any:
+    """Run the same wrapper that entry callbacks and store changes use."""
+    async with mutation_lock(hass):
+        return await tessera_init._compile_for_mode_safely(
+            hass, "entry-1", entry_data, trigger=trigger
+        )
 
 
-def _patch_monitor_preview(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> None:
-    """Replace monitor preview with a deterministic HA-free recorder."""
+async def _set_entry_mode(
+    hass: HomeAssistant, entry_data: dict[str, Any], mode: str
+) -> Any:
+    """Make an explicit mode choice through the shared controller."""
+    async with mutation_lock(hass):
+        return await controller.get_controller(hass, "entry-1", entry_data).set_mode(
+            mode
+        )
 
-    async def fake_preview(
-        _hass: Any, _store: Any, config: dict[str, Any], entry_data: dict[str, Any]
-    ) -> None:
-        events.append("monitor_preview")
-        entry_data["preview"] = {"mode": config["mode"]}
 
-    monkeypatch.setattr(tessera_init, "_compile_monitor_preview", fake_preview)
+def _groups(user: Any) -> list[str]:
+    return sorted(group.id for group in user.groups)
+
+
+def _issue(hass: HomeAssistant, key: str) -> Any:
+    return ir.async_get(hass).async_get_issue(DOMAIN, f"entry-1_{key}")
+
+
+def _block_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def blocked(*_args: Any, **_kwargs: Any) -> Any:
+        return _blocked("d9", ["component"])
+
+    monkeypatch.setattr(controller, "compute_enforce_plan", blocked)
+
+
+async def _late_plan(hass: HomeAssistant, store: TesseraStore, user: Any) -> None:
+    config = await store.async_load_config()
+    config["roles"]["viewer"] = {"name": "Viewer"}
+    config["membership"]["by_user"][user.id] = ["viewer"]
+    policy = default_policy_data()
+    hass.states.async_set("light.fixture", "on")
+    policy["entity_overrides"]["light.fixture"] = {"viewer": {"read": True}}
+    await store.async_save_config(config)
+    await store.async_save_policy(policy)
 
 
 def _patch_floor_registry(
@@ -602,6 +683,15 @@ def _patch_floor_registry(
 
         def async_get_floor(self, floor_id: str) -> object | None:
             return object() if floor_id in self._known_floor_ids else None
+
+        def async_list_floors(self) -> list[SimpleNamespace]:
+            """Return floor entries with stable creation timestamps."""
+            return [
+                SimpleNamespace(
+                    floor_id=floor_id, created_at=datetime(2026, 1, 1, tzinfo=UTC)
+                )
+                for floor_id in self._known_floor_ids
+            ]
 
     monkeypatch.setattr(
         "homeassistant.helpers.floor_registry.async_get",
@@ -623,6 +713,15 @@ def _patch_label_registry(
         def async_get_label(self, label_id: str) -> object | None:
             return object() if label_id in self._known_label_ids else None
 
+        def async_list_labels(self) -> list[SimpleNamespace]:
+            """Return label entries with stable creation timestamps."""
+            return [
+                SimpleNamespace(
+                    label_id=label_id, created_at=datetime(2026, 1, 1, tzinfo=UTC)
+                )
+                for label_id in self._known_label_ids
+            ]
+
     monkeypatch.setattr(
         "homeassistant.helpers.label_registry.async_get",
         lambda _hass: FakeLabelRegistry(label_ids),
@@ -631,134 +730,71 @@ def _patch_label_registry(
 
 @pytest.mark.asyncio
 async def test_enforce_blocked_plan_fails_safe_to_monitor_without_auth_write(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A blocked enforce plan persists monitor, previews, and avoids writes."""
-    events: list[str] = []
-    issues: list[tuple[str, str]] = []
-    store = E35Store("enforce", events=events)
-    hass = FakeHass()
-    entry_data: dict[str, Any] = {"store": store}
-
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
-        events.append("compute")
-        return {
-            "groups": [],
-            "bindings": [],
-            "orphan_group_ids": [],
-            "blocked": True,
-            "block_reason": "d9",
-            "block_detail": ["custom_component"],
-        }
-
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
-
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
-    _patch_monitor_preview(monkeypatch, events)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    assert store.config["mode"] == "monitor"
-    assert store.state == default_state_data()
-    assert entry_data["mode"] == "monitor"
-    assert entry_data["preview"] == {"mode": "monitor"}
-    assert events == ["compute", "monitor_preview"]
-    assert issues == [(tessera_init.REPAIR_ENFORCE_FAIL_SAFE, "blocked:d9")]
+    """A first blocked enforce previews and leaves real native bindings alone."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass)
+    _block_plan(monkeypatch)
+    status = await _run_entry(hass, data)
+    assert status["effective"] == "monitor"
+    assert (await store.async_load_config())["mode"] == "monitor"
+    assert await store.async_load_state() == default_state_data()
+    assert await store.async_load_runtime() == "missing"
+    assert _groups(user) == ["system-users"]
+    assert "preview" in data
+    assert (
+        _issue(hass, controller.REPAIR_ENFORCE_FAIL_SAFE).translation_placeholders[
+            "reason"
+        ]
+        == "blocked:d9"
+    )
 
 
 @pytest.mark.asyncio
 async def test_enforce_clean_plan_snapshots_journals_applies_and_clears(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Clean enforce runs compute -> snapshot -> journal -> apply -> clear."""
-    events: list[str] = []
-    store = E35Store("enforce", events=events)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
-    entry_data: dict[str, Any] = {"store": store}
+    """The snapshot and open journal are durable before the first native write."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass)
+    execute = NativeWriter.execute
+    observed: list[str] = []
 
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
-        events.append("compute")
-        return _clean_plan()
+    async def check(writer: NativeWriter, step: Any, **kwargs: Any) -> None:
+        fresh = TesseraStore(hass)
+        state = await fresh.async_load_state()
+        assert state["apply_in_progress"] is False
+        assert {"user_id": user.id, "group_ids": ["system-users"]} in state[
+            "pre_install_snapshot"
+        ]["users"]
+        assert (await fresh.async_load_runtime())["journal"]["phase"] == "open"
+        observed.append(type(step).__name__)
+        await execute(writer, step, **kwargs)
 
-    class FakeRecovery:
-        """Recovery double recording snapshot calls."""
-
-        def __init__(self, _hass: Any, _binding: Any) -> None:
-            pass
-
-        async def async_snapshot(
-            self, _users: Any, *, include_without_tessera: bool
-        ) -> AuthRecoverySnapshot:
-            assert include_without_tessera is True
-            events.append("snapshot")
-            return _snapshot()
-
-    async def fake_apply(*_args: Any) -> dict[str, Any]:
-        events.append("apply")
-        return _apply_result("applied")
-
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "RecoveryController", FakeRecovery)
-    monkeypatch.setattr(tessera_init, "apply_enforce_plan", fake_apply)
-    _patch_noop_adapters(monkeypatch)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    assert events == ["compute", "snapshot", "set_snapshot", "mark", "apply", "clear"]
-    assert store.state["apply_in_progress"] is False
-    assert store.state["pre_install_snapshot"] == snapshot_to_state_data(_snapshot())
-    assert entry_data["mode"] == "enforce"
+    monkeypatch.setattr(NativeWriter, "execute", check)
+    assert (await _run_entry(hass, data))["effective"] == "enforced"
+    assert observed == ["SetPolicy", "Bind"]
+    runtime = await store.async_load_runtime()
+    assert runtime["journal"] is None
+    assert runtime["last_commit"] is not None
+    assert _groups(user) == ["tessera:__default__"]
 
 
 @pytest.mark.asyncio
 async def test_recompile_service_runs_enforce_apply_path(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant,
 ) -> None:
-    """The recompile service drives the native enforce apply path for an entry."""
-    events: list[str] = []
-    store = E35Store("enforce", events=events)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
-    entry_data: dict[str, Any] = {"store": store}
-
-    _patch_admin_service_registration(monkeypatch)
+    """The admin recompile service applies through the transaction."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass)
+    await _late_plan(hass, store, user)
     tessera_init._register_recompile_service(hass)
-    hass.data[DOMAIN]["entry-1"] = entry_data
-
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
-        events.append("compute")
-        return _clean_plan()
-
-    class FakeRecovery:
-        """Recovery double recording snapshot calls."""
-
-        def __init__(self, _hass: Any, _binding: Any) -> None:
-            pass
-
-        async def async_snapshot(
-            self, _users: Any, *, include_without_tessera: bool
-        ) -> AuthRecoverySnapshot:
-            events.append("snapshot")
-            return _snapshot()
-
-    async def fake_apply(*_args: Any) -> dict[str, Any]:
-        events.append("apply")
-        return _apply_result("applied")
-
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "RecoveryController", FakeRecovery)
-    monkeypatch.setattr(tessera_init, "apply_enforce_plan", fake_apply)
-    _patch_noop_adapters(monkeypatch)
-
-    handler = hass.services.handlers[(DOMAIN, SERVICE_RECOMPILE)]
-    await handler(FakeServiceCall({}))
-
-    assert events == ["compute", "snapshot", "set_snapshot", "mark", "apply", "clear"]
-    assert store.state["apply_in_progress"] is False
-    assert entry_data["mode"] == "enforce"
+    await hass.services.async_call(DOMAIN, SERVICE_RECOMPILE, blocking=True)
+    assert data["status"]["effective"] == "enforced"
+    assert (await store.async_load_runtime())["journal"] is None
+    assert _groups(user) == ["tessera:viewer"]
+    assert user.permissions.check_entity("light.fixture", "read")
 
 
 @pytest.mark.asyncio
@@ -796,6 +832,10 @@ async def test_d9_ack_services_are_admin_only(
         assert domain == "auth_toucher"
         return {"version": "1.0.0", "content_hash": "a" * 64}
 
+    async def compile_status(*_args: Any) -> controller.EntryStatus:
+        return _applied_status()
+
+    monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", compile_status)
     monkeypatch.setattr(tessera_init, "compute_component_ack_target", fake_target)
     tessera_init._register_ack_services(hass)
     handler = hass.services.handlers[(DOMAIN, SERVICE_ACK_COMPONENT)]
@@ -830,8 +870,9 @@ async def test_d9_ack_service_persists_and_recompiles(
 
     async def fake_compile(
         _hass: Any, entry_id: str, compiled_entry_data: dict[str, Any]
-    ) -> None:
+    ) -> controller.EntryStatus:
         compile_calls.append((entry_id, compiled_entry_data))
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "compute_component_ack_target", fake_target)
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile)
@@ -920,8 +961,9 @@ async def test_d9_revoke_ack_is_idempotent_and_recompiles_on_change(
 
     async def fake_compile(
         _hass: Any, entry_id: str, _entry_data: dict[str, Any]
-    ) -> None:
+    ) -> controller.EntryStatus:
         compile_calls.append(entry_id)
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile)
     tessera_init._register_ack_services(hass)
@@ -948,8 +990,9 @@ async def test_set_membership_service_is_admin_only_and_persists(
 
     async def fake_compile(
         _hass: Any, entry_id: str, _entry_data: dict[str, Any]
-    ) -> None:
+    ) -> controller.EntryStatus:
         compile_calls.append(entry_id)
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile)
     tessera_init._register_membership_service(hass)
@@ -1066,8 +1109,8 @@ async def test_set_membership_service_empty_roles_remove_idempotently(
     store.config["membership"]["by_user"] = {"user-1": ["viewer"]}
     hass.data[DOMAIN] = {"entry-1": {"store": store}}
 
-    async def fake_compile(*_args: Any, **_kwargs: Any) -> None:
-        return None
+    async def fake_compile(*_args: Any, **_kwargs: Any) -> controller.EntryStatus:
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile)
     tessera_init._register_membership_service(hass)
@@ -1083,75 +1126,86 @@ async def test_set_membership_service_empty_roles_remove_idempotently(
 @pytest.mark.asyncio
 async def test_set_membership_service_recompile_failure_fails_safe_to_monitor(
     monkeypatch: pytest.MonkeyPatch,
+    _status_text: None,
 ) -> None:
-    """Enforce-mode membership saves must recompile through the fail-safe guard."""
-    issues: list[tuple[str, str]] = []
+    """A saved edit reports the enforce outcome without writing native auth."""
     store = MembershipStore("enforce")
     hass = AuthHass([FakeUser("user-1", ["system-users"])])
-    entry_data: dict[str, Any] = {"store": store}
-    hass.data[DOMAIN] = {"entry-1": entry_data}
+    data: dict[str, Any] = {"store": store}
+    hass.data[DOMAIN] = {"entry-1": data}
     _patch_admin_service_registration(monkeypatch)
 
-    async def fail_compile(*_args: Any, **_kwargs: Any) -> None:
-        raise RuntimeError("compile failed")
+    async def read(_self: Any) -> Any:
+        return controller.NativeState(
+            {}, (UserView("user-1", frozenset({"system-users"}), True, False, False),)
+        )
 
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
+    monkeypatch.setattr(NativeWriter, "read", read)
 
-    monkeypatch.setattr(tessera_init, "_compile_for_mode", fail_compile)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
+    async def fail(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("private details")
+
+    monkeypatch.setattr(controller, "compute_enforce_plan", fail)
+
+    async def fail_write(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("native auth must not be written")
+
+    monkeypatch.setattr(NativeWriter, "execute", fail_write)
     tessera_init._register_membership_service(hass)
-    handler = hass.services.handlers[(DOMAIN, SERVICE_SET_MEMBERSHIP)]
-
-    await handler(FakeServiceCall({"user_id": "user-1", "role_ids": ["viewer"]}))
-
-    assert store.config["mode"] == "monitor"
-    assert entry_data["mode"] == "monitor"
+    with pytest.raises(HomeAssistantError, match="unexpected_error") as error:
+        await hass.services.handlers[(DOMAIN, SERVICE_SET_MEMBERSHIP)](
+            FakeServiceCall({"user_id": "user-1", "role_ids": ["viewer"]})
+        )
+    assert error.value.translation_key == "saved_not_applied"
+    assert store.config["mode"] == "enforce"
+    assert data["status"]["effective"] == "unknown"
+    assert store.state == default_state_data()
     assert store.config["membership"]["by_user"] == {"user-1": ["viewer"]}
-    assert issues == [(tessera_init.REPAIR_ENFORCE_FAIL_SAFE, "compile:RuntimeError")]
+    assert data["status"]["reason"] == "unexpected_error"
+    assert data["status"]["retry_at"] is not None
+    await data["controller"].shutdown()
 
 
 @pytest.mark.asyncio
 async def test_set_membership_service_blocked_enforce_plan_avoids_native_write(
     monkeypatch: pytest.MonkeyPatch,
+    _status_text: None,
 ) -> None:
-    """Blocked enforce recompiles from the service persist monitor, not auth writes."""
-    events: list[str] = []
-    store = MembershipStore("enforce", events=events)
+    """A saved edit reports the enforce outcome without writing native auth."""
+    store = MembershipStore("enforce")
     hass = AuthHass([FakeUser("user-1", ["system-users"])])
-    entry_data: dict[str, Any] = {"store": store}
-    hass.data[DOMAIN] = {"entry-1": entry_data}
+    data: dict[str, Any] = {"store": store}
+    hass.data[DOMAIN] = {"entry-1": data}
     _patch_admin_service_registration(monkeypatch)
 
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
-        events.append("compute")
-        return {
-            "groups": [],
-            "bindings": [],
-            "orphan_group_ids": [],
-            "blocked": True,
-            "block_reason": "d9",
-            "block_detail": ["custom_component"],
-        }
+    async def read(_self: Any) -> Any:
+        return controller.NativeState(
+            {}, (UserView("user-1", frozenset({"system-users"}), True, False, False),)
+        )
 
-    async def fail_apply(*_args: Any, **_kwargs: Any) -> None:
-        raise AssertionError("native auth apply must not run for blocked plan")
+    monkeypatch.setattr(NativeWriter, "read", read)
+    _block_plan(monkeypatch)
 
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "apply_enforce_plan", fail_apply)
-    _patch_monitor_preview(monkeypatch, events)
+    async def preview(self: Any) -> None:
+        self._data["preview"] = {"mode": "monitor"}
+
+    monkeypatch.setattr(controller.ModeController, "_preview", preview)
+
+    async def fail_write(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("native auth must not be written")
+
+    monkeypatch.setattr(NativeWriter, "execute", fail_write)
     tessera_init._register_membership_service(hass)
-    handler = hass.services.handlers[(DOMAIN, SERVICE_SET_MEMBERSHIP)]
-
-    await handler(FakeServiceCall({"user_id": "user-1", "role_ids": ["viewer"]}))
-
+    with pytest.raises(HomeAssistantError, match="blocked:d9") as error:
+        await hass.services.handlers[(DOMAIN, SERVICE_SET_MEMBERSHIP)](
+            FakeServiceCall({"user_id": "user-1", "role_ids": ["viewer"]})
+        )
+    assert error.value.translation_key == "saved_not_applied"
     assert store.config["mode"] == "monitor"
+    assert data["status"]["effective"] == "monitor"
     assert store.state == default_state_data()
-    assert entry_data["mode"] == "monitor"
-    assert entry_data["preview"] == {"mode": "monitor"}
-    assert events == ["compute", "monitor_preview"]
+    assert store.config["membership"]["by_user"] == {"user-1": ["viewer"]}
+    assert data["preview"] == {"mode": "monitor"}
 
 
 @pytest.mark.asyncio
@@ -1169,8 +1223,9 @@ async def test_set_floor_grant_service_is_admin_only_and_persists(
 
     async def fake_compile(
         _hass: Any, entry_id: str, _entry_data: dict[str, Any]
-    ) -> None:
+    ) -> controller.EntryStatus:
         compile_calls.append(entry_id)
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile)
     tessera_init._register_floor_grant_service(hass)
@@ -1223,8 +1278,9 @@ async def test_set_label_grant_service_is_admin_only_and_persists(
 
     async def fake_compile(
         _hass: Any, entry_id: str, _entry_data: dict[str, Any]
-    ) -> None:
+    ) -> controller.EntryStatus:
         compile_calls.append(entry_id)
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile)
     tessera_init._register_label_grant_service(hass)
@@ -1264,37 +1320,34 @@ async def test_set_label_grant_service_is_admin_only_and_persists(
 
 @pytest.mark.asyncio
 async def test_set_mode_service_is_admin_only_and_routes_through_guarded_path(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant,
 ) -> None:
-    """set_mode is admin-only, persists the target mode, and recompiles guarded."""
-    hass = FakeHass()
-    admin_services = _patch_admin_service_registration(monkeypatch)
-    store = E35Store("monitor")
-    entry_data: dict[str, Any] = {"store": store}
-    hass.data[DOMAIN] = {"entry-1": entry_data}
-    compile_calls: list[str] = []
-
-    async def fake_compile(
-        _hass: Any, entry_id: str, _entry_data: dict[str, Any]
-    ) -> None:
-        compile_calls.append(entry_id)
-
-    monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile)
+    """The real admin service alone can request and confirm a mode change."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, mode="monitor")
     tessera_init._register_set_mode_service(hass)
-    handler = hass.services.handlers[(DOMAIN, SERVICE_SET_MODE)]
+    from homeassistant.core import Context
 
     with pytest.raises(Unauthorized):
-        await handler(FakeServiceCall({"mode": "enforce"}, is_admin=False))
-
-    await handler(FakeServiceCall({"mode": "enforce"}))
-    assert store.config["mode"] == "enforce"
-
-    await handler(FakeServiceCall({"mode": "monitor"}))
-    assert store.config["mode"] == "monitor"
-
-    assert admin_services == [(DOMAIN, SERVICE_SET_MODE)]
-    assert hass.data[DOMAIN][DATA_SET_MODE_SERVICE_REGISTERED] is True
-    assert compile_calls == ["entry-1", "entry-1"]
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_MODE,
+            {"mode": "enforce"},
+            blocking=True,
+            context=Context(user_id=user.id),
+        )
+    assert (await store.async_load_config())["mode"] == "monitor"
+    await hass.services.async_call(
+        DOMAIN, SERVICE_SET_MODE, {"mode": "enforce"}, blocking=True
+    )
+    assert data["status"]["effective"] == "enforced"
+    assert _groups(user) == ["tessera:__default__"]
+    await hass.services.async_call(
+        DOMAIN, SERVICE_SET_MODE, {"mode": "monitor"}, blocking=True
+    )
+    assert (await store.async_load_config())["mode"] == "monitor"
+    assert data["status"]["effective"] == "monitor"
+    assert _groups(user) == ["system-users"]
 
 
 def test_set_mode_service_schema_restricts_to_known_modes() -> None:
@@ -1425,8 +1478,8 @@ async def test_set_floor_grant_service_false_false_removes_idempotently(
     store.policy["floor_grants"] = {"eg": {"viewer": {"read": True}}}
     hass.data[DOMAIN] = {"entry-1": {"store": store}}
 
-    async def fake_compile(*_args: Any, **_kwargs: Any) -> None:
-        return None
+    async def fake_compile(*_args: Any, **_kwargs: Any) -> controller.EntryStatus:
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile)
     tessera_init._register_floor_grant_service(hass)
@@ -1445,704 +1498,391 @@ async def test_set_floor_grant_service_false_false_removes_idempotently(
 @pytest.mark.asyncio
 async def test_set_floor_grant_service_recompile_failure_fails_safe_to_monitor(
     monkeypatch: pytest.MonkeyPatch,
+    _status_text: None,
 ) -> None:
-    """Enforce-mode floor saves must recompile through the fail-safe guard."""
-    issues: list[tuple[str, str]] = []
+    """A saved edit reports the enforce outcome without writing native auth."""
     store = FloorGrantStore("enforce")
-    hass = FakeHass()
-    entry_data: dict[str, Any] = {"store": store}
-    hass.data[DOMAIN] = {"entry-1": entry_data}
+    hass = AuthHass([FakeUser("user-1", ["system-users"])])
+    data: dict[str, Any] = {"store": store}
+    hass.data[DOMAIN] = {"entry-1": data}
     _patch_admin_service_registration(monkeypatch)
-    _patch_floor_registry(monkeypatch, ("eg",))
+    _patch_floor_registry(monkeypatch)
 
-    async def fail_compile(*_args: Any, **_kwargs: Any) -> None:
-        raise RuntimeError("compile failed")
-
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
-
-    monkeypatch.setattr(tessera_init, "_compile_for_mode", fail_compile)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
-    tessera_init._register_floor_grant_service(hass)
-    handler = hass.services.handlers[(DOMAIN, SERVICE_SET_FLOOR_GRANT)]
-
-    await handler(
-        FakeServiceCall(
-            {"floor_id": "eg", "role_id": "viewer", "read": True, "control": False}
+    async def read(_self: Any) -> Any:
+        return controller.NativeState(
+            {}, (UserView("user-1", frozenset({"system-users"}), True, False, False),)
         )
-    )
 
-    assert store.config["mode"] == "monitor"
-    assert entry_data["mode"] == "monitor"
+    monkeypatch.setattr(NativeWriter, "read", read)
+
+    async def fail(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("private details")
+
+    monkeypatch.setattr(controller, "compute_enforce_plan", fail)
+
+    async def fail_write(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("native auth must not be written")
+
+    monkeypatch.setattr(NativeWriter, "execute", fail_write)
+    tessera_init._register_floor_grant_service(hass)
+    with pytest.raises(HomeAssistantError, match="unexpected_error") as error:
+        await hass.services.handlers[(DOMAIN, SERVICE_SET_FLOOR_GRANT)](
+            FakeServiceCall(
+                {"floor_id": "eg", "role_id": "viewer", "read": True, "control": False}
+            )
+        )
+    assert error.value.translation_key == "saved_not_applied"
+    assert store.config["mode"] == "enforce"
+    assert data["status"]["effective"] == "unknown"
+    assert store.state == default_state_data()
     assert store.policy["floor_grants"] == {"eg": {"viewer": {"read": True}}}
-    assert issues == [(tessera_init.REPAIR_ENFORCE_FAIL_SAFE, "compile:RuntimeError")]
+    assert data["status"]["reason"] == "unexpected_error"
+    assert data["status"]["retry_at"] is not None
+    await data["controller"].shutdown()
 
 
 @pytest.mark.asyncio
 async def test_set_floor_grant_service_blocked_enforce_plan_avoids_native_write(
     monkeypatch: pytest.MonkeyPatch,
+    _status_text: None,
 ) -> None:
-    """Blocked enforce from the service persists monitor, not auth writes."""
-    events: list[str] = []
-    store = FloorGrantStore("enforce", events=events)
-    hass = FakeHass()
-    entry_data: dict[str, Any] = {"store": store}
-    hass.data[DOMAIN] = {"entry-1": entry_data}
+    """A saved edit reports the enforce outcome without writing native auth."""
+    store = FloorGrantStore("enforce")
+    hass = AuthHass([FakeUser("user-1", ["system-users"])])
+    data: dict[str, Any] = {"store": store}
+    hass.data[DOMAIN] = {"entry-1": data}
     _patch_admin_service_registration(monkeypatch)
-    _patch_floor_registry(monkeypatch, ("eg",))
+    _patch_floor_registry(monkeypatch)
 
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
-        events.append("compute")
-        return {
-            "groups": [],
-            "bindings": [],
-            "orphan_group_ids": [],
-            "blocked": True,
-            "block_reason": "d9",
-            "block_detail": ["custom_component"],
-        }
-
-    async def fail_apply(*_args: Any, **_kwargs: Any) -> None:
-        raise AssertionError("native auth apply must not run for blocked plan")
-
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "apply_enforce_plan", fail_apply)
-    _patch_monitor_preview(monkeypatch, events)
-    tessera_init._register_floor_grant_service(hass)
-    handler = hass.services.handlers[(DOMAIN, SERVICE_SET_FLOOR_GRANT)]
-
-    await handler(
-        FakeServiceCall(
-            {
-                "floor_id": "eg",
-                "role_id": "viewer",
-                "read": False,
-                "control": True,
-            }
+    async def read(_self: Any) -> Any:
+        return controller.NativeState(
+            {}, (UserView("user-1", frozenset({"system-users"}), True, False, False),)
         )
-    )
 
+    monkeypatch.setattr(NativeWriter, "read", read)
+    _block_plan(monkeypatch)
+
+    async def preview(self: Any) -> None:
+        self._data["preview"] = {"mode": "monitor"}
+
+    monkeypatch.setattr(controller.ModeController, "_preview", preview)
+
+    async def fail_write(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("native auth must not be written")
+
+    monkeypatch.setattr(NativeWriter, "execute", fail_write)
+    tessera_init._register_floor_grant_service(hass)
+    with pytest.raises(HomeAssistantError, match="blocked:d9") as error:
+        await hass.services.handlers[(DOMAIN, SERVICE_SET_FLOOR_GRANT)](
+            FakeServiceCall(
+                {"floor_id": "eg", "role_id": "viewer", "read": True, "control": False}
+            )
+        )
+    assert error.value.translation_key == "saved_not_applied"
     assert store.config["mode"] == "monitor"
+    assert data["status"]["effective"] == "monitor"
     assert store.state == default_state_data()
-    assert store.policy["floor_grants"] == {
-        "eg": {"viewer": {"read": True, "control": True}}
-    }
-    assert entry_data["mode"] == "monitor"
-    assert entry_data["preview"] == {"mode": "monitor"}
-    assert events == ["compute", "monitor_preview"]
+    assert store.policy["floor_grants"] == {"eg": {"viewer": {"read": True}}}
+    assert data["preview"] == {"mode": "monitor"}
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("live", [False, True])
 async def test_enforce_apply_failure_rolls_back_and_clears_journal(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, live: bool
 ) -> None:
-    """Apply failure rolls the half-applied auth back immediately + clears journal.
+    """A real partial apply restores the appropriate confirmed baseline."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, live=live)
+    await _late_plan(hass, store, user)
+    execute = NativeWriter.execute
+    failed = False
 
-    Invariant: enforce must never leave half-applied native auth behind a monitor
-    facade. On apply failure the pre-install snapshot is restored at once (not
-    deferred to the next startup recovery), so the journal is cleared and no
-    half-enforced window remains. (Codex CXR-01.)
-    """
-    events: list[str] = []
-    issues: list[tuple[str, str]] = []
-    store = E35Store("enforce", events=events)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
-    entry_data: dict[str, Any] = {"store": store}
+    async def fail_after_bind(writer: NativeWriter, step: Any, **kwargs: Any) -> None:
+        nonlocal failed
+        await execute(writer, step, **kwargs)
+        if isinstance(step, Bind) and step.user_id == user.id and not failed:
+            failed = True
+            raise RuntimeError("write interrupted after native effect")
 
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
-        events.append("compute")
-        return _clean_plan()
-
-    class FakeRecovery:
-        """Recovery double returning a snapshot."""
-
-        def __init__(self, _hass: Any, _binding: Any) -> None:
-            pass
-
-        async def async_snapshot(
-            self, *_args: Any, **_kwargs: Any
-        ) -> AuthRecoverySnapshot:
-            events.append("snapshot")
-            return _snapshot()
-
-    async def fake_apply(*_args: Any) -> dict[str, Any]:
-        events.append("apply")
-        return _apply_result("failed", "write-error")
-
-    async def fake_restore_ok(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        events.append("restore")
-        return {
-            "status": "restored",
-            "refused_reason": None,
-            "restored_user_ids": [],
-            "group_ids_removed": [],
-            "detail": [],
-        }
-
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
-
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "RecoveryController", FakeRecovery)
-    monkeypatch.setattr(tessera_init, "apply_enforce_plan", fake_apply)
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fake_restore_ok)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
-    _patch_noop_adapters(monkeypatch)
-    _patch_monitor_preview(monkeypatch, events)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    assert events == [
-        "compute",
-        "snapshot",
-        "set_snapshot",
-        "mark",
-        "apply",
-        "restore",
-        "clear",
-        "clear_snapshot",
-        "monitor_preview",
-    ]
-    assert store.config["mode"] == "monitor"
-    assert store.state["apply_in_progress"] is False  # rollback cleared the journal
-    assert issues == [(tessera_init.REPAIR_ENFORCE_FAIL_SAFE, "apply:write-error")]
+    monkeypatch.setattr(NativeWriter, "execute", fail_after_bind)
+    status = await _run_entry(hass, data)
+    assert failed
+    assert (await store.async_load_runtime())["journal"] is None
+    state = await store.async_load_state()
+    assert state["apply_in_progress"] is False
+    if live:
+        assert status["effective"] == "stale"
+        assert (await store.async_load_config())["mode"] == "enforce"
+        assert state["pre_install_snapshot"] is not None
+        assert _groups(user) == ["tessera:__default__"]
+        assert not user.permissions.check_entity("light.fixture", "read")
+    else:
+        assert status["effective"] == "monitor"
+        assert (await store.async_load_config())["mode"] == "monitor"
+        assert state["pre_install_snapshot"] is None
+        assert _groups(user) == ["system-users"]
+    await data["controller"].shutdown()
 
 
 @pytest.mark.asyncio
 async def test_enforce_apply_failure_rollback_failure_leaves_journal_open(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """If the immediate rollback itself fails, leave the journal open + escalate.
+    """Apply and rollback write failures retain the journal for a retry."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass)
+    await _late_plan(hass, store, user)
+    execute = NativeWriter.execute
 
-    Startup recovery then retries the rollback; the visible mode is still monitor.
-    """
-    events: list[str] = []
-    issues: list[tuple[str, str]] = []
-    store = E35Store("enforce", events=events)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
-    entry_data: dict[str, Any] = {"store": store}
+    async def fail(writer: NativeWriter, step: Any, **kwargs: Any) -> None:
+        if isinstance(step, RemoveGroup):
+            raise RuntimeError("rollback refused")
+        await execute(writer, step, **kwargs)
+        if isinstance(step, Bind) and step.user_id == user.id:
+            raise RuntimeError("apply stopped after binding")
 
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
-        events.append("compute")
-        return _clean_plan()
+    monkeypatch.setattr(NativeWriter, "execute", fail)
+    status = await _run_entry(hass, data)
+    assert status["effective"] == "unknown"
+    assert status["retry_at"]
+    assert (await store.async_load_config())["mode"] == "enforce"
+    assert (await store.async_load_runtime())["journal"]["kind"] == "apply"
+    assert (await store.async_load_state())["apply_in_progress"] is False
+    assert _issue(hass, controller.REPAIR_RUNTIME) is not None
+    monkeypatch.setattr(NativeWriter, "execute", execute)
+    assert (await _run_entry(hass, data, trigger="retry"))["effective"] == "monitor"
+    assert _groups(user) == ["system-users"]
+    assert (await store.async_load_runtime())["journal"] is None
 
-    class FakeRecovery:
-        """Recovery double returning a snapshot."""
 
-        def __init__(self, _hass: Any, _binding: Any) -> None:
-            pass
-
-        async def async_snapshot(
-            self, *_args: Any, **_kwargs: Any
-        ) -> AuthRecoverySnapshot:
-            events.append("snapshot")
-            return _snapshot()
-
-    async def fake_apply(*_args: Any) -> dict[str, Any]:
-        events.append("apply")
-        return _apply_result("failed", "write-error")
-
-    async def fake_restore_fail(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        events.append("restore")
-        return {
-            "status": "failed",
-            "refused_reason": "write-error",
-            "restored_user_ids": [],
-            "group_ids_removed": [],
-            "detail": ["WriteError"],
-        }
-
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
-
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "RecoveryController", FakeRecovery)
-    monkeypatch.setattr(tessera_init, "apply_enforce_plan", fake_apply)
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fake_restore_fail)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
-    _patch_noop_adapters(monkeypatch)
-    _patch_monitor_preview(monkeypatch, events)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    assert store.config["mode"] == "monitor"
-    assert store.state["apply_in_progress"] is True  # left open for startup recovery
-    issue_ids = [issue_id for issue_id, _ in issues]
-    assert tessera_init.REPAIR_RESTORE_FAIL_SAFE in issue_ids
-    assert tessera_init.REPAIR_ENFORCE_FAIL_SAFE in issue_ids
+async def _make_legacy_journal(
+    hass: HomeAssistant, store: TesseraStore, user: Any
+) -> None:
+    """Seed the on-disk recovery state produced by an older Tessera."""
+    await store.async_mark_apply_in_progress(
+        AuthRecoverySnapshot((UserGroupSnapshot(user.id, ("system-users",)),))
+    )
+    writer = NativeWriter(hass)
+    await writer.execute(SetPolicy("tessera:viewer", {"entities": {"entity_ids": {}}}))
+    await hass.auth.async_update_user(user, group_ids=["tessera:viewer"])
+    assert await writer.flush_confirmed()
 
 
 @pytest.mark.asyncio
 async def test_startup_open_journal_restores_and_clears_before_compile(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant,
 ) -> None:
-    """Startup recovery restores an open journal before mode handling."""
-    events: list[str] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": True,
-    }
-    store = E35Store("monitor", state=state, events=events)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
-
-    async def fake_restore(*_args: Any) -> dict[str, Any]:
-        events.append("restore")
-        return {
-            "status": "restored",
-            "refused_reason": None,
-            "restored_user_ids": ["admin"],
-            "group_ids_removed": [],
-            "detail": [],
-        }
-
-    monkeypatch.setattr(tessera_init, "TesseraStore", lambda _hass: store)
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fake_restore)
-    _patch_noop_adapters(monkeypatch)
-    _patch_monitor_preview(monkeypatch, events)
-
-    assert await tessera_init.async_setup_entry(hass, FakeEntry("entry-1")) is True
-
-    assert events == ["restore", "clear", "clear_snapshot", "monitor_preview"]
-    assert store.state["apply_in_progress"] is False
+    """A v0.9.6 journal restores and clears before monitor previews."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, mode="monitor")
+    await _make_legacy_journal(hass, store, user)
+    assert (await _run_entry(hass, data, trigger="startup"))["effective"] == "monitor"
+    assert _groups(user) == ["system-users"]
+    assert "preview" in data
+    assert await store.async_load_state() == default_state_data()
+    assert (await store.async_load_runtime())["journal"] is None
 
 
 @pytest.mark.asyncio
 async def test_startup_recovery_failure_skips_enforce_attempt(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Recovery failures persist monitor and do not continue into enforce."""
-    issues: list[tuple[str, str]] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": True,
-    }
-    store = E35Store("enforce", state=state)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
+    """A failed legacy restore keeps its intent and skips fresh apply."""
+    hass = isolated_hass
+    store, user, _ = await _native_entry(hass)
+    await _make_legacy_journal(hass, store, user)
 
-    async def fake_restore(*_args: Any) -> dict[str, Any]:
-        return {
-            "status": "failed",
-            "refused_reason": "write-error",
-            "restored_user_ids": [],
-            "group_ids_removed": [],
-            "detail": ["RuntimeError"],
-        }
+    async def fail_restore(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("blocked recovery write")
 
-    async def fail_compute(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        raise AssertionError("startup recovery failure must skip enforce")
+    async def fail_compute(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("startup recovery failure must skip enforce")
 
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
-
-    monkeypatch.setattr(tessera_init, "TesseraStore", lambda _hass: store)
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fake_restore)
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fail_compute)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
-    _patch_noop_adapters(monkeypatch)
-
-    assert await tessera_init.async_setup_entry(hass, FakeEntry("entry-1")) is True
-
-    assert store.config["mode"] == "monitor"
-    assert hass.data[DOMAIN]["entry-1"]["mode"] == "monitor"
-    assert issues == [
-        (tessera_init.REPAIR_RESTORE_FAIL_SAFE, "startup_recovery:write-error"),
-        (tessera_init.REPAIR_ENFORCE_FAIL_SAFE, "startup_recovery"),
-    ]
+    monkeypatch.setattr(controller.RecoveryWriter, "bind", fail_restore)
+    monkeypatch.setattr(controller, "compute_enforce_plan", fail_compute)
+    assert await tessera_init.async_setup_entry(hass, FakeEntry("entry-1"))
+    data = hass.data[DOMAIN]["entry-1"]
+    assert (await store.async_load_config())["mode"] == "enforce"
+    assert data["status"]["effective"] == "restore_pending"
+    assert (await store.async_load_runtime())["journal"]["origin"] == "legacy"
+    assert (await store.async_load_state())["apply_in_progress"] is True
+    assert _issue(hass, controller.REPAIR_RESTORE_FAIL_SAFE)
+    await data["controller"].shutdown()
 
 
 @pytest.mark.asyncio
 async def test_mode_switch_from_enforce_to_off_restores_pre_install_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant,
 ) -> None:
-    """Leaving enforce restores before entering off mode."""
-    events: list[str] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": False,
-    }
-    store = E35Store("off", state=state, events=events)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
-    entry_data: dict[str, Any] = {"store": store, "mode": "enforce"}
-
-    async def fake_restore(*_args: Any) -> dict[str, Any]:
-        events.append("restore")
-        return {
-            "status": "restored",
-            "refused_reason": None,
-            "restored_user_ids": ["admin"],
-            "group_ids_removed": ["tessera:viewer"],
-            "detail": [],
-        }
-
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fake_restore)
-    _patch_noop_adapters(monkeypatch)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    assert events == ["mark", "restore", "clear", "clear_snapshot"]
-    assert entry_data["mode"] == "off"
-    assert "preview" not in entry_data
+    """Explicit off restores the pre-install snapshot and clears recovery data."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, live=True)
+    assert (await _set_entry_mode(hass, data, "off"))["effective"] == "off"
+    assert (await store.async_load_config())["mode"] == "off"
+    assert _groups(user) == ["system-users"]
+    assert await store.async_load_state() == default_state_data()
+    assert (await store.async_load_runtime())["journal"] is None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("config_mode", "restores"), [("off", True), ("monitor", False)]
-)
+@pytest.mark.parametrize("config_mode", ["off", "monitor"])
 async def test_switch_after_fail_safe_restores_only_on_off(
-    monkeypatch: pytest.MonkeyPatch, config_mode: str, restores: bool
+    isolated_hass: HomeAssistant, config_mode: str
 ) -> None:
-    """A fail-safe leaves enforce applied natively behind an in-memory monitor.
-
-    The snapshot is the persisted marker for that: ``off`` must restore even
-    though the previous in-memory mode is monitor (otherwise the groups stay
-    bound forever), while staying in monitor keeps the documented behaviour of
-    leaving the last, stricter apply in place.
-    """
-    events: list[str] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": False,
-    }
-    store = E35Store(config_mode, state=state, events=events)
-    hass = AuthHass(
-        [
-            FakeUser("admin", ["system-admin"], is_owner=True),
-            FakeUser("user-1", ["tessera:viewer"]),
-        ]
-    )
-    entry_data: dict[str, Any] = {"store": store, "mode": "monitor"}
-
-    async def fake_restore(*_args: Any) -> dict[str, Any]:
-        events.append("restore")
-        return {
-            "status": "restored",
-            "refused_reason": None,
-            "restored_user_ids": ["admin"],
-            "group_ids_removed": ["tessera:viewer"],
-            "detail": [],
-        }
-
-    async def fake_preview(*_args: Any) -> None:
-        events.append("monitor_preview")
-
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fake_restore)
-    monkeypatch.setattr(tessera_init, "_compile_monitor_preview", fake_preview)
-    _patch_noop_adapters(monkeypatch)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    if restores:
-        assert events == ["mark", "restore", "clear", "clear_snapshot"]
-        assert store.state["pre_install_snapshot"] is None
-    else:
-        assert events == ["monitor_preview"]
-        assert store.state["pre_install_snapshot"] is not None
+    """A stored non-enforce mode keeps live bindings until an explicit restore."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, live=True)
+    assert await store.async_set_mode_confirmed(config_mode)
+    assert (await _run_entry(hass, data, trigger="startup"))[
+        "effective"
+    ] == "legacy_live"
+    assert _groups(user) == ["tessera:__default__"]
+    assert (await store.async_load_state())["pre_install_snapshot"] is not None
+    if config_mode == "monitor":
+        assert "preview" in data
+    assert (await _set_entry_mode(hass, data, config_mode))["effective"] == config_mode
+    assert _groups(user) == ["system-users"]
+    assert await store.async_load_state() == default_state_data()
 
 
 @pytest.mark.asyncio
 async def test_off_drops_a_stale_snapshot_without_restoring(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant,
 ) -> None:
-    """A snapshot nobody is bound against any more is never restored.
-
-    Releases up to 0.9.4 never dropped the snapshot. Restoring such a leftover
-    after an upgrade would re-apply stale memberships — e.g. system-admin for a
-    user an admin demoted since. It is dropped instead.
-    """
-    events: list[str] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": False,
-    }
-    store = E35Store("off", state=state, events=events)
-    hass = AuthHass(
-        [
-            FakeUser("admin", ["system-admin"], is_owner=True),
-            FakeUser("eve", ["system-users"]),  # demoted since; no tessera group
-        ]
+    """Explicit off clears an old snapshot without replaying detached admin rights."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, mode="off")
+    await store.async_set_pre_install_snapshot(
+        AuthRecoverySnapshot((UserGroupSnapshot(user.id, ("system-admin",)),))
     )
-    entry_data: dict[str, Any] = {"store": store, "mode": None}
-
-    async def fail_restore(*_args: Any) -> dict[str, Any]:
-        raise AssertionError("a stale snapshot must not be restored")
-
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fail_restore)
-    _patch_noop_adapters(monkeypatch)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    assert events == ["clear_snapshot"]
-    assert store.state["pre_install_snapshot"] is None
-    assert entry_data["mode"] == "off"
+    assert (await _run_entry(hass, data, trigger="startup"))["effective"] == "off"
+    assert _groups(user) == ["system-users"]
+    assert (await _set_entry_mode(hass, data, "off"))["effective"] == "off"
+    assert _groups(user) == ["system-users"]
+    assert await store.async_load_state() == default_state_data()
 
 
 @pytest.mark.asyncio
 async def test_unload_live_enforce_entry_restores_pre_install(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant,
 ) -> None:
-    """Unloading a live enforce entry restores the pre-install snapshot."""
-    events: list[str] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": False,
-    }
-    store = E35Store("enforce", state=state, events=events)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
-    entry_data: dict[str, Any] = {"store": store, "mode": "enforce"}
-    hass.data[DOMAIN] = {"entry-1": entry_data}
-
-    async def fake_restore(*_args: Any) -> dict[str, Any]:
-        events.append("restore")
-        return {
-            "status": "restored",
-            "refused_reason": None,
-            "restored_user_ids": ["admin"],
-            "group_ids_removed": ["tessera:viewer"],
-            "detail": [],
-        }
-
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fake_restore)
-    _patch_noop_adapters(monkeypatch)
-
-    assert await tessera_init.async_unload_entry(hass, FakeEntry("entry-1")) is True
-
-    assert events == ["mark", "restore", "clear", "clear_snapshot"]
+    """Disabling a live entry restores pre-install access before unloading."""
+    hass = isolated_hass
+    store, user, _ = await _native_entry(hass, live=True)
+    assert await tessera_init.async_unload_entry(
+        hass, FakeEntry("entry-1", disabled_by="user")
+    )
+    assert _groups(user) == ["system-users"]
+    assert await store.async_load_state() == default_state_data()
+    assert (await store.async_load_config())["mode"] == "monitor"
     assert "entry-1" not in hass.data[DOMAIN]
 
 
 @pytest.mark.asyncio
 async def test_unload_live_enforce_restore_failure_fails_safe_to_monitor(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed restore during unload fails safe to monitor (no silent teardown)."""
-    issues: list[tuple[str, str]] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": False,
-    }
-    store = E35Store("enforce", state=state)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
-    entry_data: dict[str, Any] = {"store": store, "mode": "enforce"}
-    hass.data[DOMAIN] = {"entry-1": entry_data}
+    """A disabled entry reports failed restore and keeps the open intent."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, live=True)
 
-    async def fake_restore(*_args: Any) -> dict[str, Any]:
-        return {
-            "status": "failed",
-            "refused_reason": "write-error",
-            "restored_user_ids": [],
-            "group_ids_removed": [],
-            "detail": ["RuntimeError"],
-        }
+    async def fail(*_args: Any) -> None:
+        raise RuntimeError("restore interrupted")
 
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
-
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fake_restore)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
-    _patch_noop_adapters(monkeypatch)
-
-    assert await tessera_init.async_unload_entry(hass, FakeEntry("entry-1")) is True
-
-    assert entry_data["mode"] == "monitor"
-    assert issues == [
-        (tessera_init.REPAIR_RESTORE_FAIL_SAFE, "unload:write-error"),
-        (tessera_init.REPAIR_ENFORCE_FAIL_SAFE, "unload_restore_failed"),
-    ]
+    monkeypatch.setattr(controller.RecoveryWriter, "bind", fail)
+    with pytest.raises(HomeAssistantError, match="write_failed") as error:
+        await tessera_init.async_unload_entry(
+            hass, FakeEntry("entry-1", disabled_by="user")
+        )
+    assert error.value.translation_key == "mode_not_reached"
+    assert data["status"]["effective"] == "restore_pending"
+    assert _groups(user) == ["tessera:__default__"]
+    journal = (await store.async_load_runtime())["journal"]
+    assert journal["kind"] == "restore" and journal["requested_mode"] == "monitor"
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, "lifecycle_restore")
+    assert issue is not None and issue.is_persistent
+    await data["controller"].shutdown()
 
 
 @pytest.mark.asyncio
 async def test_mode_switch_restore_failure_fails_safe_to_monitor(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed restore while leaving enforce fails safe to monitor, not off."""
-    issues: list[tuple[str, str]] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": False,
-    }
-    store = E35Store("off", state=state)
-    hass = AuthHass([FakeUser("admin", ["system-admin"], is_owner=True)])
-    entry_data: dict[str, Any] = {"store": store, "mode": "enforce"}
+    """An interrupted restore leaves off requested and a pending journal."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, live=True)
+    bind = controller.RecoveryWriter.bind
 
-    async def fake_restore(*_args: Any) -> dict[str, Any]:
-        return {
-            "status": "failed",
-            "refused_reason": "write-error",
-            "restored_user_ids": [],
-            "group_ids_removed": [],
-            "detail": ["RuntimeError"],
-        }
+    async def fail(*_args: Any) -> None:
+        raise RuntimeError("restore interrupted")
 
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
-
-    async def fake_preview(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(tessera_init, "async_restore_to_pre_install", fake_restore)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
-    monkeypatch.setattr(tessera_init, "_compile_monitor_preview", fake_preview)
-    _patch_noop_adapters(monkeypatch)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    assert entry_data["mode"] == "monitor"
-    assert "off" != entry_data["mode"]
-    assert issues == [
-        (tessera_init.REPAIR_RESTORE_FAIL_SAFE, "mode_switch:write-error"),
-        (tessera_init.REPAIR_ENFORCE_FAIL_SAFE, "mode_switch_restore_failed"),
-    ]
+    monkeypatch.setattr(controller.RecoveryWriter, "bind", fail)
+    status = await _set_entry_mode(hass, data, "off")
+    assert status["desired_mode"] == "off"
+    assert status["effective"] == "restore_pending"
+    assert _groups(user) == ["tessera:__default__"]
+    assert (await store.async_load_runtime())["journal"]["kind"] == "restore"
+    assert _issue(hass, controller.REPAIR_RESTORE_FAIL_SAFE)
+    monkeypatch.setattr(controller.RecoveryWriter, "bind", bind)
+    assert (await _run_entry(hass, data, trigger="retry"))["effective"] == "off"
+    assert _groups(user) == ["system-users"]
+    assert (await store.async_load_runtime())["journal"] is None
 
 
 @pytest.mark.asyncio
 async def test_second_enforce_run_reuses_pre_install_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant,
 ) -> None:
-    """Existing pre-install snapshots are not overwritten by later enforce runs."""
-    events: list[str] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": False,
-    }
-    store = E35Store("enforce", state=state, events=events)
-    # "admin" is in the snapshot and still bound to a tessera group, so the
-    # snapshot is live (not a stale leftover) and must be reused untouched.
-    hass = AuthHass([FakeUser("admin", ["system-admin", "tessera:viewer"])])
-    entry_data: dict[str, Any] = {"store": store}
-
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
-        events.append("compute")
-        return _clean_plan()
-
-    class FailingRecovery:
-        """Recovery double proving snapshot is not called."""
-
-        def __init__(self, _hass: Any, _binding: Any) -> None:
-            pass
-
-        async def async_snapshot(
-            self, *_args: Any, **_kwargs: Any
-        ) -> AuthRecoverySnapshot:
-            raise AssertionError("snapshot must not be overwritten")
-
-    async def fake_apply(*_args: Any) -> dict[str, Any]:
-        events.append("apply")
-        return _apply_result("applied")
-
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "RecoveryController", FailingRecovery)
-    monkeypatch.setattr(tessera_init, "apply_enforce_plan", fake_apply)
-    _patch_noop_adapters(monkeypatch)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    assert events == ["compute", "mark", "apply", "clear"]
-    assert store.state["pre_install_snapshot"] == state["pre_install_snapshot"]
+    """A repeated enforce keeps the original restore basis of a bound user."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, live=True)
+    original = await store.async_load_state()
+    await _late_plan(hass, store, user)
+    assert (await _run_entry(hass, data))["effective"] == "enforced"
+    assert await store.async_load_state() == original
+    assert _groups(user) == ["tessera:viewer"]
 
 
 @pytest.mark.asyncio
 async def test_enforce_captures_users_created_since_the_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_hass: HomeAssistant,
 ) -> None:
-    """A user created during enforce is captured before Tessera first binds it.
-
-    Restore then gives back exactly what HA gave that user, not an is_admin
-    promotion Tessera granted on top. Known users are never re-captured.
-    """
-    events: list[str] = []
-    state = {
-        "pre_install_snapshot": snapshot_to_state_data(_snapshot()),
-        "apply_in_progress": False,
-    }
-    store = E35Store("enforce", state=state, events=events)
-    hass = AuthHass(
-        [
-            FakeUser("admin", ["system-admin", "tessera:viewer"]),
-            FakeUser("late", ["system-users"]),
-        ]
-    )
-    entry_data: dict[str, Any] = {"store": store}
-
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
-        events.append("compute")
-        return _clean_plan()
-
-    captured: list[list[str]] = []
-
-    class RecordingRecovery:
-        """Recovery double that snapshots only what it is handed."""
-
-        def __init__(self, _hass: Any, _binding: Any) -> None:
-            pass
-
-        async def async_snapshot(
-            self, users: list[FakeUser], **_kwargs: Any
-        ) -> AuthRecoverySnapshot:
-            captured.append([user.id for user in users])
-            return AuthRecoverySnapshot(
-                users=tuple(
-                    UserGroupSnapshot(user.id, tuple(user.group_ids)) for user in users
-                )
-            )
-
-    async def fake_apply(*_args: Any) -> dict[str, Any]:
-        events.append("apply")
-        return _apply_result("applied")
-
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "RecoveryController", RecordingRecovery)
-    monkeypatch.setattr(tessera_init, "apply_enforce_plan", fake_apply)
-    _patch_noop_adapters(monkeypatch)
-
-    await tessera_init._compile_for_mode(hass, "entry-1", entry_data)
-
-    assert captured == [["late"]]
-    assert events == ["compute", "extend_snapshot", "mark", "apply", "clear"]
-    assert store.state["pre_install_snapshot"]["users"] == [
-        {"user_id": "admin", "group_ids": ["system-admin"]},
-        {"user_id": "late", "group_ids": ["system-users"]},
-    ]
+    """An account added during enforce returns to its initial native groups."""
+    hass = isolated_hass
+    store, user, data = await _native_entry(hass, live=True)
+    before = (await store.async_load_state())["pre_install_snapshot"]["users"]
+    late = await hass.auth.async_create_user("late", group_ids=["system-users"])
+    assert (await _run_entry(hass, data, trigger="auto"))["effective"] == "enforced"
+    assert _groups(late) == ["tessera:__default__"]
+    after = (await store.async_load_state())["pre_install_snapshot"]["users"]
+    assert after == [*before, {"user_id": late.id, "group_ids": ["system-users"]}]
+    assert (await _set_entry_mode(hass, data, "off"))["effective"] == "off"
+    assert _groups(user) == _groups(late) == ["system-users"]
 
 
 @pytest.mark.asyncio
 async def test_enforce_exception_during_setup_fails_safe_without_bubbling(
+    isolated_hass: HomeAssistant,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Unexpected enforce errors never make setup fail hard."""
-    events: list[str] = []
-    issues: list[tuple[str, str]] = []
-    store = E35Store("enforce", events=events)
-    hass = FakeHass()
+    """Unexpected startup failures report unknown and keep live bindings."""
+    hass = isolated_hass
+    store, user, _ = await _native_entry(hass, live=True)
 
-    async def fake_compute(_hass: Any, _store: Any) -> dict[str, Any]:
+    async def fail_compute(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("private-ish native payload")
 
-    async def fake_issue(
-        _hass: Any, _entry_id: str, issue_id: str, *, reason: str
-    ) -> None:
-        issues.append((issue_id, reason))
-
-    monkeypatch.setattr(tessera_init, "TesseraStore", lambda _hass: store)
-    monkeypatch.setattr(tessera_init, "compute_enforce_plan", fake_compute)
-    monkeypatch.setattr(tessera_init, "_record_repair_issue", fake_issue)
-
-    assert await tessera_init.async_setup_entry(hass, FakeEntry("entry-1")) is True
-
-    assert store.config["mode"] == "monitor"
-    assert hass.data[DOMAIN]["entry-1"]["mode"] == "monitor"
-    assert issues == [(tessera_init.REPAIR_ENFORCE_FAIL_SAFE, "compile:RuntimeError")]
+    monkeypatch.setattr(controller, "compute_enforce_plan", fail_compute)
+    assert await tessera_init.async_setup_entry(hass, FakeEntry("entry-1"))
+    assert (await store.async_load_config())["mode"] == "enforce"
+    assert _groups(user) == ["tessera:__default__"]
+    assert hass.data[DOMAIN]["entry-1"]["status"]["effective"] == "unknown"
+    assert hass.data[DOMAIN]["entry-1"]["status"]["retry_at"] is not None
+    assert _issue(hass, controller.REPAIR_RUNTIME)
+    assert "private-ish native payload" not in caplog.text
+    await tessera_init.async_unload_entry(hass, FakeEntry("entry-1"))
 
 
 @pytest.mark.asyncio
@@ -2196,8 +1936,9 @@ async def test_import_service_is_admin_only_and_provisions_full_model(
 
     async def fake_compile(
         _hass: Any, entry_id: str, _entry_data: dict[str, Any]
-    ) -> None:
+    ) -> controller.EntryStatus:
         compile_calls.append(entry_id)
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", fake_compile)
     tessera_init._register_import_service(hass)
@@ -2239,8 +1980,8 @@ async def test_import_service_provisions_label_grants(
     store = ImportStore(mode="monitor", roles=("guest",))
     hass.data[DOMAIN] = {"entry-1": {"store": store}}
 
-    async def _noop(*_args: Any, **_kwargs: Any) -> None:
-        return None
+    async def _noop(*_args: Any, **_kwargs: Any) -> controller.EntryStatus:
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", _noop)
     tessera_init._register_import_service(hass)
@@ -2278,8 +2019,8 @@ async def test_import_service_replaces_provided_and_preserves_operational(
     )
     hass.data[DOMAIN] = {"entry-1": {"store": store}}
 
-    async def _noop(*_args: Any, **_kwargs: Any) -> None:
-        return None
+    async def _noop(*_args: Any, **_kwargs: Any) -> controller.EntryStatus:
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", _noop)
     tessera_init._register_import_service(hass)
@@ -2366,8 +2107,8 @@ async def test_import_service_is_idempotent(
     store = ImportStore(mode="monitor")
     hass.data[DOMAIN] = {"entry-1": {"store": store}}
 
-    async def _noop(*_args: Any, **_kwargs: Any) -> None:
-        return None
+    async def _noop(*_args: Any, **_kwargs: Any) -> controller.EntryStatus:
+        return _applied_status()
 
     monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", _noop)
     tessera_init._register_import_service(hass)
@@ -2399,12 +2140,22 @@ class _PreflightCall:
         self.data: dict[str, Any] = {}
 
 
-def test_preflight_response_redacts_and_aggregates() -> None:
+@pytest.mark.parametrize(
+    ("by_group", "inactive_count"),
+    [
+        ({}, 0),
+        ({"idp:residents": ["ug_nutzer", "og_nutzer"], "idp:guests": ["ug_nutzer"]}, 2),
+    ],
+)
+def test_preflight_response_redacts_and_aggregates(
+    by_group: dict[str, list[str]], inactive_count: int
+) -> None:
     """The preflight report aggregates D9 + lint + verdict and redacts PII/hashes."""
     config = default_config_data()
     config["mode"] = "monitor"
     config["roles"] = {"ug_nutzer": {"name": "UG"}, "og_nutzer": {"name": "OG"}}
     config["membership"]["by_user"] = {"u1": ["ug_nutzer"]}
+    config["membership"]["by_group"] = by_group
     policy = default_policy_data()
     policy["floor_grants"] = {"og": {"og_nutzer": {"read": True, "control": True}}}
     policy["area_grants"] = {"a1": {"ug_nutzer": {"read": True, "control": True}}}
@@ -2459,6 +2210,7 @@ def test_preflight_response_redacts_and_aggregates() -> None:
     resp = tessera_init._preflight_response(config, policy, compiled, plan, d9, lint)
 
     assert resp["mode"] == "monitor"
+    assert resp["inactive_group_mappings"] == inactive_count
     assert resp["would_enforce_succeed"] is False
     assert resp["blocked_reason"] == "d9"
     assert resp["blocked_detail"] == ["hacs"]
@@ -2507,3 +2259,123 @@ async def test_preflight_service_rejects_non_admin_and_unknown_user() -> None:
         await handler(_PreflightCall("reg-1"))
     with pytest.raises(UnknownUser):
         await handler(_PreflightCall("ghost"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("applied", [True, False], ids=["applied", "unapplied"])
+@pytest.mark.parametrize(
+    ("service", "payload"),
+    [
+        (SERVICE_SET_MODE, {"mode": "enforce"}),
+        (SERVICE_RECOMPILE, {}),
+        (SERVICE_ACK_COMPONENT, {"domain": "example"}),
+        (SERVICE_REVOKE_COMPONENT_ACK, {"domain": "example"}),
+        (SERVICE_SET_MEMBERSHIP, {"user_id": "user-1", "role_ids": ["viewer"]}),
+        (
+            SERVICE_SET_FLOOR_GRANT,
+            {"floor_id": "eg", "role_id": "viewer", "read": True, "control": False},
+        ),
+        (
+            SERVICE_SET_LABEL_GRANT,
+            {"label_id": "cozy", "role_id": "viewer", "read": True, "control": False},
+        ),
+        (SERVICE_IMPORT, {"roles": {"imported": {"name": "Imported"}}}),
+        (SERVICE_CLEAR_SUSPENDED_GRANTS, {}),
+    ],
+)
+async def test_write_service_reports_outcome_after_all_entries(
+    monkeypatch: pytest.MonkeyPatch,
+    _status_text: None,
+    service: str,
+    payload: dict[str, Any],
+    applied: bool,
+) -> None:
+    """A first-entry failure is translated after both entries were processed."""
+    hass = AuthHass([FakeUser("user-1", ["system-users"])])
+    _patch_admin_service_registration(monkeypatch)
+    _patch_floor_registry(monkeypatch)
+    _patch_label_registry(monkeypatch)
+    ack = {
+        "version": "1.0",
+        "content_hash": "a" * 64,
+        "accepted_at": "2026-07-01T00:00:00Z",
+    }
+    stores = [
+        ImportStore("enforce", roles=("viewer",), d9_acks={"example": ack})
+        for _ in range(2)
+    ]
+    if service == SERVICE_CLEAR_SUSPENDED_GRANTS:
+        for store in stores:
+            store.policy["area_grants"] = {"absent": {"viewer": {"read": True}}}
+            store.policy["staging"]["targets"] = {"area": {"absent": "missing"}}
+    hass.data[DOMAIN] = {
+        f"entry-{index}": {"store": store} for index, store in enumerate(stores)
+    }
+    calls: list[str] = []
+
+    async def compile_status(
+        _hass: Any, entry_id: str, data: dict[str, Any]
+    ) -> controller.EntryStatus:
+        calls.append(entry_id)
+        store = data["store"]
+        if service == SERVICE_ACK_COMPONENT:
+            assert store.config["d9_acks"]["example"]["content_hash"] == "b" * 64
+        elif service == SERVICE_REVOKE_COMPONENT_ACK:
+            assert store.config["d9_acks"] == {}
+        elif service == SERVICE_SET_MEMBERSHIP:
+            assert store.config["membership"]["by_user"] == {"user-1": ["viewer"]}
+        elif service == SERVICE_SET_FLOOR_GRANT:
+            assert store.policy["floor_grants"] == {"eg": {"viewer": {"read": True}}}
+        elif service == SERVICE_SET_LABEL_GRANT:
+            assert store.policy["label_grants"] == {"cozy": {"viewer": {"read": True}}}
+        elif service == SERVICE_IMPORT:
+            assert store.config["roles"] == {"imported": {"name": "Imported"}}
+        elif service == SERVICE_CLEAR_SUSPENDED_GRANTS:
+            assert store.policy["area_grants"] == {}
+        status = _applied_status("enforce")
+        if not applied and entry_id == "entry-0":
+            status.update(effective="stale", reason="blocked:d9")
+        return status
+
+    class ModeHandler:
+        def __init__(self, entry_id: str, data: dict[str, Any]) -> None:
+            self.entry_id = entry_id
+            self.data = data
+
+        async def set_mode(self, mode: str) -> controller.EntryStatus:
+            assert mode == "enforce"
+            return await compile_status(hass, self.entry_id, self.data)
+
+    async def ack_target(_hass: Any, domain: str) -> dict[str, str]:
+        assert domain == "example"
+        return {"version": "2.0", "content_hash": "b" * 64}
+
+    monkeypatch.setattr(tessera_init, "compute_component_ack_target", ack_target)
+    monkeypatch.setattr(tessera_init, "_compile_for_mode_safely", compile_status)
+    monkeypatch.setattr(
+        tessera_init, "get_controller", lambda _hass, key, data: ModeHandler(key, data)
+    )
+    tessera_init._register_set_mode_service(hass)
+    tessera_init._register_recompile_service(hass)
+    tessera_init._register_ack_services(hass)
+    tessera_init._register_membership_service(hass)
+    tessera_init._register_floor_grant_service(hass)
+    tessera_init._register_label_grant_service(hass)
+    tessera_init._register_import_service(hass)
+    tessera_init._register_clear_suspended_grants_service(hass)
+    handler = hass.services.handlers[DOMAIN, service]
+
+    if applied:
+        await handler(FakeServiceCall(payload))
+    else:
+        with pytest.raises(HomeAssistantError) as error:
+            await handler(FakeServiceCall(payload))
+        assert error.value.translation_domain == DOMAIN
+        assert error.value.translation_key == (
+            "mode_not_reached" if service == SERVICE_SET_MODE else "saved_not_applied"
+        )
+        assert error.value.translation_placeholders == {
+            "effective": "(stale)",
+            "reason": "(blocked:d9)",
+        }
+    assert calls == ["entry-0", "entry-1"]

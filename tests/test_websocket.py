@@ -9,6 +9,7 @@ import pytest
 from custom_components.tessera.const import DOMAIN
 from custom_components.tessera.resolver import AreaEntityResolution
 from custom_components.tessera.schema import default_config_data, default_policy_data
+from custom_components.tessera.targets import Markers, adopt_missing
 from custom_components.tessera.websocket import (
     async_get_matrix,
     async_set_matrix_floor_grant,
@@ -51,6 +52,31 @@ class FakeFloorRegistry:
     def async_list_floors(self) -> list[FakeFloor]:
         """Return floors in registry order (the panel's ordering fallback)."""
         return list(self._floors.values())
+
+
+MARKERS = Markers(
+    {
+        "kitchen": "kitchen-created",
+        "living": "living-created",
+        "attic": "attic-created",
+    },
+    {"ground": "floor-created"},
+    {"cozy": "label-created"},
+    {},
+    frozenset(),
+    True,
+)
+
+
+@pytest.fixture(autouse=True)
+def _target_markers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Match stored fixture grants to the fake registry identities."""
+    monkeypatch.setattr(
+        "custom_components.tessera.targets.read_markers", lambda _hass: MARKERS
+    )
+    monkeypatch.setattr(
+        "custom_components.tessera.websocket.read_markers", lambda _hass: MARKERS
+    )
 
 
 class FakeAreaRegistry:
@@ -115,8 +141,12 @@ class FakeStore:
     def __init__(self, config: dict[str, Any], policy: dict[str, Any]) -> None:
         """Initialize store data and write capture."""
         self.config = config
-        self.policy = policy
+        self.policy = adopt_missing(policy, MARKERS)
         self.saved_policies: list[dict[str, Any]] = []
+
+    async def async_load_runtime(self) -> str:
+        """Return no committed runtime for this store fixture."""
+        return "missing"
 
     async def async_load_config(self) -> dict[str, Any]:
         """Load fake config data."""

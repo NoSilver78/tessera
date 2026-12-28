@@ -1,8 +1,6 @@
 """Auto-recompile on registry and user changes, against a real HA event bus.
 
-Uses HA's real bus, Debouncer and clock (``async_fire_time_changed``), and HA's
-real AuthStore for the loop guard — the wiring is exactly what it is in a live
-instance.
+Uses HA's real bus, Debouncer and clock (``async_fire_time_changed``).
 """
 
 from __future__ import annotations
@@ -12,11 +10,6 @@ from typing import Any
 
 import pytest
 from custom_components.tessera import auto_recompile
-from custom_components.tessera.auth_adapter import (
-    SUPPORTED_HA_AUTH_VERSION,
-    AuthPolicyStoreAdapter,
-    UserBindingAdapter,
-)
 from custom_components.tessera.auto_recompile import (
     RECOMPILE_COOLDOWN,
     async_setup_auto_recompile,
@@ -222,43 +215,3 @@ async def test_real_registry_move_triggers_recompile(hass: HomeAssistant) -> Non
 
     assert recorder.calls == 1
     recorder.unload_all()
-
-
-async def test_unchanged_bind_and_policy_write_fire_nothing(
-    hass: HomeAssistant,
-) -> None:
-    """The loop guard: re-applying an unchanged plan fires no ``user_updated``.
-
-    Tessera listens to ``user_updated`` and its own binds fire it. Without the
-    no-op skip, every recompile would trigger the next one, forever.
-    """
-    policy_store = AuthPolicyStoreAdapter(hass, ha_version=SUPPORTED_HA_AUTH_VERSION)
-    binding = UserBindingAdapter(hass, ha_version=SUPPORTED_HA_AUTH_VERSION)
-    policy = {"entities": {"entity_ids": {"light.a": {"read": True}}}}
-    await policy_store.async_set_group_policy("tessera:r1", "tessera:r1", policy)
-    await hass.auth.async_create_user("owner", group_ids=["system-admin"])
-    user = await hass.auth.async_create_user("u", group_ids=["system-users"])
-    await binding.async_bind_full_superset(
-        user, ["tessera:r1"], expected_tessera_group_ids=[]
-    )
-    await hass.async_block_till_done()
-    fired: list[str] = []
-    remove = hass.bus.async_listen("user_updated", lambda e: fired.append("x"))
-    saved: list[int] = []
-    original_save = hass.auth._store._store.async_save
-
-    async def _counting_save(*args: Any, **kwargs: Any) -> None:
-        saved.append(1)
-        await original_save(*args, **kwargs)
-
-    hass.auth._store._store.async_save = _counting_save  # type: ignore[method-assign]
-
-    await policy_store.async_set_group_policy("tessera:r1", "tessera:r1", policy)
-    await binding.async_bind_full_superset(
-        user, ["tessera:r1"], expected_tessera_group_ids=["tessera:r1"]
-    )
-    await hass.async_block_till_done()
-
-    assert fired == []
-    assert saved == []
-    remove()
