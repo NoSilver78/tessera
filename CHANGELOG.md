@@ -7,7 +7,7 @@ Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
-## [0.10.0] — 2026-12-28
+## [0.10.0] — 2026-12-29
 
 **Update empfohlen.** Diese Version schließt Lücken beim Entzug von Admin-Rechten, beim Rückweg
 und bei gelöschten Bereichen. Bestehende Rechte bleiben beim Update gleich. Rollen aus Authentik
