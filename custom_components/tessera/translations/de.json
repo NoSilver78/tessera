@@ -1,0 +1,650 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "Tessera ist bereits eingerichtet."
+    },
+    "step": {
+      "user": {
+        "description": "Richte Tessera ein, um Rechte in Home Assistant nach Rollen zu vergeben.",
+        "title": "Tessera"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tessera-Einstellungen",
+        "description": "Wähle, was du ändern möchtest.",
+        "data": {
+          "action": "Aktion"
+        }
+      },
+      "set_mode": {
+        "title": "Modus wählen",
+        "description": "Aus setzt die Rechte zurück. Vorschau zeigt geplante Rechte an. Rechte anwenden übernimmt die Tessera-Rechte, sobald alle Prüfungen erfolgreich sind.",
+        "data": {
+          "mode": "Modus"
+        }
+      },
+      "add_role": {
+        "title": "Rolle hinzufügen",
+        "description": "Lege eine Tessera-Rolle an. Die Kennung bleibt fest. Name und Beschreibung sind optional.",
+        "data": {
+          "role_id": "Rollenkennung",
+          "name": "Name",
+          "description": "Beschreibung"
+        }
+      },
+      "remove_role": {
+        "title": "Rolle entfernen",
+        "description": "Entferne eine Rolle mitsamt ihren Rechten und Zuweisungen.",
+        "data": {
+          "role_id": "Rolle"
+        }
+      },
+      "add_area_grant": {
+        "title": "Bereichsrechte vergeben",
+        "description": "Erlaube einer Rolle, alle Entitäten in einem Bereich zu lesen oder zu steuern.",
+        "data": {
+          "area_id": "Bereich",
+          "role_id": "Rolle",
+          "read": "Lesen",
+          "control": "Steuern"
+        }
+      },
+      "remove_area_grant": {
+        "title": "Bereichsrechte entfernen",
+        "description": "Entferne die Rechte einer Rolle für einen Bereich.",
+        "data": {
+          "grant": "Berechtigung"
+        }
+      },
+      "authentik_connect": {
+        "title": "Authentik verbinden",
+        "description": "Gib die HTTPS-Discovery-Adresse des Home-Assistant-OIDC-Anbieters und ein API-Token mit Leserechten ein. Ein leeres Tokenfeld behält das Token für denselben Ursprung. Bei einem anderen Issuer werden die gespeicherten Gruppenzuordnungen gelöscht.",
+        "data": {
+          "discovery_url": "OIDC-Discovery-Adresse",
+          "token": "API-Token"
+        }
+      },
+      "authentik_map": {
+        "title": "Gruppe zuordnen",
+        "description": "Wähle die Authentik-Gruppe für die Zuordnung zu Tessera-Rollen.",
+        "data": {
+          "group_id": "Authentik-Gruppe"
+        }
+      },
+      "authentik_roles": {
+        "title": "Tessera-Rollen zuordnen",
+        "description": "Lass die Rollenauswahl leer, um diese Zuordnung zu löschen. {sync_warning}",
+        "data": {
+          "roles": "Rollen",
+          "allow_admin": "Admin-Rollen erlauben"
+        }
+      },
+      "authentik_preview": {
+        "title": "Probelauf",
+        "description": "{blocked}\n\n**Vorschau. Es wurde nichts geändert.**\n\nDas Dienstkonto muss alle Konten und Gruppen sehen dürfen. Sonst können hier Einträge fehlen, ohne dass Tessera es merkt.\n\n**Neu vorgeschlagen**\n\n{add}\n\n**Vorgeschlagene Entzüge**\n\n{remove}\n\n**Schon vorhanden und durch eine Gruppe begründet**\n\n{existing}\n\n**Nur lokal vergeben (bleibt)**\n\n{manual}\n\n**Konten ohne passenden Home-Assistant-Nutzer**\n\n{unlinked}\n\n**Mehrdeutige Konten**\n\n{ambiguous}\n\n**In Authentik deaktivierte Konten**\n\n{inactive}\n\n**Home-Assistant-Owner und -Admins mit OIDC-Anmeldung**\n\n{privileged}\n\n**Hinweise**\n\n{warnings}"
+      },
+      "authentik_remove": {
+        "title": "Authentik-Verbindung entfernen",
+        "description": "Bestätige das Entfernen der Verbindung und ihrer Gruppenzuordnungen."
+      },
+      "authentik_missing_group": {
+        "title": "Fehlende Authentik-Gruppe",
+        "description": "Du kannst die gespeicherte Zuordnung behalten oder löschen. {sync_warning}",
+        "data": {
+          "action": "Zuordnung"
+        }
+      },
+      "authentik_enable": {
+        "title": "Abgleich einschalten",
+        "description": "Wähle, ob der Abgleich passende Handrollen übernehmen soll. Prüfe danach die Vorschau. Tessera gleicht alle fünf Minuten ab. Übernommene Rollen entzieht Tessera, wenn die Gruppe sie nicht mehr begründet.",
+        "data": {
+          "take_over": "Passende vorhandene Rollen übernehmen"
+        }
+      },
+      "authentik_enable_confirm": {
+        "title": "Abgleich einschalten",
+        "description": "{changed}\n\n{reason}\n\n**Vergaben**\n\n{add}\n\n**Entzüge**\n\n{remove}\n\n**Übernahmen**\n\n{take_over}\n\n**Hinweise**\n\n{warnings}",
+        "data": {
+          "preview_confirmed": "Ich habe die Vorschau geprüft.",
+          "oidc_confirmed": "Ich habe geprüft, dass in hass-oidc-auth require_existing_user an, automatic_user_linking aus und roles.admin leer ist."
+        }
+      },
+      "authentik_approve": {
+        "title": "Entzüge freigeben",
+        "description": "{changed}\n\n{reason}\n\n**Vergaben**\n\n{add}\n\n**Entzüge**\n\n{remove}\n\n**Übernahmen**\n\n{take_over}\n\n**Hinweise**\n\n{warnings}"
+      },
+      "authentik_disable": {
+        "title": "Abgleich ausschalten",
+        "description": "Wähle, was mit verwalteten Rollen passieren soll.",
+        "data": {
+          "action": "Verwaltete Rollen"
+        }
+      },
+      "authentik_provenance": {
+        "title": "Herkunft bestätigen",
+        "description": "Ein eingeschalteter Abgleich läuft sofort weiter, ein begonnenes Ausschalten wird beendet. Bestehende Rollen gelten als von Hand vergeben. Tessera entzieht sie nicht mehr automatisch."
+      },
+      "authentik_disable_resume": {
+        "title": "Abgleich ausschalten",
+        "description": "Setze deine gespeicherte Wahl fort. {choice}"
+      }
+    },
+    "error": {
+      "invalid": "Prüfe deine Eingabe und versuche es erneut.",
+      "no_roles": "Lege zuerst eine Tessera-Rolle an.",
+      "no_area_grants": "Es gibt keine Bereichsrechte zum Entfernen.",
+      "invalid_url": "Gib eine gültige HTTPS-Discovery-Adresse von Authentik ein.",
+      "issuer_mismatch": "Der Discovery-Issuer hat einen unerwarteten Ursprung oder weicht vom gespeicherten Issuer ab.",
+      "auth_failed": "Authentik hat das API-Token abgelehnt. Prüfe die Leserechte und ob das Token abläuft: Dann wechselt Authentik den Schlüssel automatisch.",
+      "cannot_connect": "Der Abruf bei Authentik ist fehlgeschlagen.",
+      "invalid_response": "Die Antwort aus Authentik ist ungültig oder zu groß. Prüfe die Konten und Gruppen.",
+      "token_privileged": "Verwende das Token eines Lesekontos ohne Superuser-Rechte.",
+      "incomplete": "Authentik hat eine unvollständige Liste geliefert. Prüfe die globalen Leserechte und versuche es erneut.",
+      "mapping_invalid": "Die Datei mit den Gruppenzuordnungen ist ungültig. Sichere und ersetze sie über „Abgleich ausschalten“. Dabei gehen die Zuordnungen verloren.",
+      "mapping_save_failed": "Tessera konnte die Gruppenzuordnung auf der Platte nicht bestätigen. Prüfe den Speicher und versuch es erneut.",
+      "unknown_role": "Eine ausgewählte Tessera-Rolle existiert nicht mehr.",
+      "directory_confirmation_required": "Prüfe die Vorschau und deine OIDC-Einstellungen. Setze dann beide Häkchen.",
+      "role_save_failed": "Tessera konnte die Rollenänderung auf der Platte nicht bestätigen. Prüfe den Speicher und versuch es erneut.",
+      "role_removed_mapping_failed": "Tessera hat die Rolle entfernt, konnte aber die Bereinigung der Zuordnung nicht bestätigen. Prüfe den Speicher und bearbeite die betroffene Zuordnung."
+    },
+    "abort": {
+      "saved_not_applied": "Tessera konnte die Änderung nicht bestätigen. Aktueller Stand: {effective}. {reason}",
+      "unknown_action": "Unbekannte Aktion.",
+      "policy_missing": "Die gespeicherten Tessera-Regeln fehlen. Stelle die Regeln wieder her oder wähle Aus.",
+      "issuer_mismatch": "Der Discovery-Issuer hat einen unerwarteten Ursprung oder weicht vom gespeicherten Issuer ab.",
+      "auth_failed": "Authentik hat das API-Token abgelehnt. Prüfe die Leserechte und ob das Token abläuft: Dann wechselt Authentik den Schlüssel automatisch.",
+      "cannot_connect": "Der Abruf bei Authentik ist fehlgeschlagen.",
+      "invalid_response": "Die Antwort aus Authentik ist ungültig oder zu groß. Prüfe die Konten und Gruppen.",
+      "token_privileged": "Verwende das Token eines Lesekontos ohne Superuser-Rechte.",
+      "incomplete": "Authentik hat eine unvollständige Liste geliefert. Prüfe die globalen Leserechte und versuche es erneut.",
+      "mapping_invalid": "Die Datei mit den Gruppenzuordnungen ist ungültig. Sichere und ersetze sie über „Abgleich ausschalten“. Dabei gehen die Zuordnungen verloren.",
+      "mapping_save_failed": "Tessera konnte die Gruppenzuordnung auf der Platte nicht bestätigen. Prüfe den Speicher und versuch es erneut.",
+      "directory_changed": "Die Verbindung hat sich geändert. Öffne die Tessera-Optionen erneut.",
+      "directory_not_connected": "Verbinde zuerst Authentik.",
+      "directory_no_groups": "Es gibt keine Gruppen in Authentik und keine gespeicherten Zuordnungen.",
+      "directory_local_invalid": "Die lokale Tessera-Konfiguration ist ungültig.",
+      "invalid_url": "Gib eine gültige HTTPS-Discovery-Adresse von Authentik ein.",
+      "directory_cancelled": "Du hast den Dialog geschlossen.",
+      "directory_in_use": "Schalte den Abgleich aus, bevor du die Verbindung entfernst oder wechselst.",
+      "directory_not_loaded": "Starte Tessera und öffne die Optionen erneut.",
+      "directory_already_enabled": "Der Abgleich ist schon an. Prüfe deine Zuordnungen im Probelauf.",
+      "directory_already_off": "Der Abgleich ist schon aus. Du musst keine verwalteten Rollen bereinigen.",
+      "directory_off_pending": "Ausschalten nicht abgeschlossen. Öffne „Abgleich ausschalten“, um fortzufahren.",
+      "directory_sync_off": "Schalte zuerst den Abgleich ein.",
+      "directory_provenance_not_needed": "Du musst keine Herkunft bestätigen. Fehlt die Verzeichnisdatei, bereinige verwaltete Rollen über „Abgleich ausschalten“.",
+      "directory_approval_not_needed": "Es stehen keine Entzüge zur Freigabe an. Prüfe den Abgleich im Tessera-Panel.",
+      "directory_choose_off_action": "Wähle, ob du verwaltete Rollen entziehen oder behalten willst.",
+      "directory_save_failed": "Tessera konnte die Änderung auf dem Datenträger nicht bestätigen. Prüfe den Speicher und versuche es erneut.",
+      "directory_saved_not_applied": "Tessera hat die Rollen gespeichert. Prüfe im Panel oder unter Reparaturen, wann sie wirksam werden.",
+      "directory_confirmation_required": "Prüfe die Vorschau und deine OIDC-Einstellungen. Setze dann beide Häkchen.",
+      "provenance_lost": "Tessera kennt die Herkunft der Rollen nicht. Öffne „Herkunft bestätigen“ oder schalte den Abgleich aus und wähle „Rollen behalten“.",
+      "bulk_removal": "Viele Personen würden Rollen verlieren. Prüfe die Gruppen und Zuordnungen, bevor du die Entzüge freigibst.",
+      "multiple_missing": "Mehrere Authentik-Konten fehlen. Prüfe die Konten und Leserechte, bevor du die Entzüge freigibst.",
+      "unknown_role": "Eine zugeordnete Rolle fehlt. Ändere oder lösche ihre Gruppenzuordnung.",
+      "unmanageable_user": "Tessera kann einige Nutzer nicht verwalten. Prüfe ihre Rechte in Home Assistant.",
+      "active_unknown": "Tessera konnte nicht prüfen, ob alle Konten aktiv sind. Prüfe sie in Authentik.",
+      "admin_not_allowed": "Tessera hat eine Admin-Rolle übersprungen. Prüfe, ob die Gruppenzuordnung Admin-Rollen vergeben darf.",
+      "ambiguous_identity": "Einige OIDC-Anmeldungen passen zu mehreren Verknüpfungen. Prüfe die Anmeldungen und vergib betroffene Rollen von Hand, wenn du ihre Herkunft zurücksetzen willst.",
+      "admin_unclear": "Ein Konto hat nach dem Entzug weiter Admin-Rechte. Prüfe seine Gruppen in Home Assistant.",
+      "duplicate_account": "Zwei Konten haben dieselbe Kennung. Prüfe die Konten in Authentik.",
+      "duplicate_group": "Zwei Gruppen haben dieselbe Kennung. Prüfe die Gruppen in Authentik.",
+      "duplicate_link": "Ein Konto oder Nutzer ist mehrfach verknüpft. Prüfe die OIDC-Anmeldungen in Home Assistant.",
+      "invalid_managed": "Verzeichnisrollen fehlen in den lokalen Zuordnungen. Prüfe die Rollen in Tessera.",
+      "unknown_group": "Eine Gruppe fehlt in Authentik. Prüfe die Gruppen und deine globalen Leserechte.",
+      "group_depth": "Eine Kette von Obergruppen ist zu lang. Begrenze sie auf zehn Ebenen über der direkten Gruppe.",
+      "directory_enable_failed": "Der Abgleich ist aus. Tessera konnte das Einschalten auf der Platte nicht bestätigen. Einzelne Rollen können schon vergeben sein. Prüfe den Speicher und versuch es erneut. Mit „Abgleich ausschalten“ entziehst du diese Rollen.",
+      "directory_approval_wait_success": "Warte auf den nächsten erfolgreichen Abgleich.",
+      "role_save_failed": "Tessera konnte die Rollenänderung auf der Platte nicht bestätigen. Prüfe den Speicher und versuch es erneut.",
+      "directory_enable_waiting": "Beim Einschalten würden viele Personen Rollen verlieren, oder mehrere Konten fehlen. Prüfe die Gruppen und Konten in Authentik. Mit „Abgleich ausschalten“ entziehst du die Rollen aus dem abgebrochenen Versuch und kannst neu beginnen."
+    }
+  },
+  "selector": {
+    "action": {
+      "options": {
+        "set_mode": "Modus wählen",
+        "add_role": "Rolle hinzufügen",
+        "remove_role": "Rolle entfernen",
+        "add_area_grant": "Bereichsrechte vergeben",
+        "remove_area_grant": "Bereichsrechte entfernen",
+        "authentik_connect": "Authentik verbinden",
+        "authentik_map": "Gruppe zuordnen",
+        "authentik_preview": "Probelauf",
+        "authentik_remove": "Authentik-Verbindung entfernen",
+        "authentik_enable": "Abgleich einschalten",
+        "authentik_disable": "Abgleich ausschalten",
+        "authentik_approve": "Entzüge freigeben",
+        "authentik_provenance": "Herkunft bestätigen"
+      }
+    },
+    "status_mode": {
+      "options": {
+        "off": "Aus",
+        "monitor": "Vorschau",
+        "enforce": "Rechte anwenden"
+      }
+    },
+    "status_effective": {
+      "options": {
+        "off": "Aus",
+        "monitor": "Vorschau aktiv",
+        "enforced": "Rechte aktiv",
+        "stale": "Rechte nicht auf dem aktuellen Stand",
+        "legacy_live": "Ältere Tessera-Rechte noch aktiv",
+        "restore_pending": "Zurücksetzen noch unbestätigt",
+        "unknown": "Aktuelle Rechte unbestätigt"
+      }
+    },
+    "status_panel": {
+      "options": {
+        "desired_mode": "Gewünschter Modus",
+        "effective": "Aktueller Stand",
+        "suspended": "Ausgesetzte Rechte",
+        "suspended_row": "Ausgesetzt",
+        "admin_unclear": "Prüfe die Admin-Rechte dieser Konten",
+        "users_without_group": "Prüfe diese Konten ohne Gruppe",
+        "stale": "Entzüge und neue Konten sind noch nicht berücksichtigt.",
+        "global_read_users": "Konten mit globalem Leserecht"
+      }
+    },
+    "status_reason": {
+      "options": {
+        "admin_handover": "Richte in Home Assistant ein zweites aktives Konto mit Admin- oder Eigentümerrechten ein. Versuche es dann erneut.",
+        "admin_revocation_not_authorised": "Tessera konnte die Herkunft der Admin-Rechte nicht prüfen. Prüfe die betroffenen Konten in Home Assistant.",
+        "apply_complete": "Home Assistant hat die neuen Rechte bestätigt.",
+        "apply_unfinished": "Tessera prüft noch eine frühere Änderung. Öffne die Reparaturhinweise.",
+        "auth_unconfirmed": "Home Assistant konnte die gespeicherten Rechte nicht bestätigen. Öffne die Reparaturhinweise.",
+        "blocked-cauth": "Tessera konnte die Konten und Gruppen in Home Assistant nicht lesen. Öffne die Reparaturhinweise.",
+        "blocked-ccompile": "Tessera konnte die neuen Rechte nicht vorbereiten. Prüfe deine Rollen und Berechtigungen.",
+        "blocked-cd9": "Eine andere Integration kann Rechte ändern. Prüfe mit der Tessera-Vorabprüfung, welche es ist.",
+        "blocked-clinter": "Einige Rollen vergeben widersprüchliche Rechte an dasselbe Konto. Nutze die Tessera-Vorabprüfung, um sie zu finden.",
+        "blocked-cresolver": "Tessera konnte die Geräte und Bereiche nicht lesen. Öffne die Reparaturhinweise.",
+        "blocked-cstore": "Tessera konnte seine Einstellungen nicht lesen. Öffne die Reparaturhinweise.",
+        "blocked-cversion": "Tessera hat diese Home-Assistant-Version noch nicht geprüft. Suche nach einem Tessera-Update.",
+        "commit_unconfirmed": "Tessera konnte den Abschluss der Änderung nicht bestätigen. Öffne die Reparaturhinweise.",
+        "empty_binding": "Ein Konto wäre danach ohne Gruppe. Prüfe seine Rollenzuweisungen.",
+        "enforce_desired": "Tessera bereitet die Anwendung der Rechte vor.",
+        "forbidden_group": "Tessera konnte die vorgesehene Gruppe nicht zuweisen. Prüfe das Konto und seine Rollen.",
+        "idle": "Es gibt keine offene Änderung.",
+        "incomplete_target": "Die Liste der Konten ist unvollständig. Prüfe deine Konten und versuche es erneut.",
+        "integration_not_loaded": "Tessera läuft nicht. Aktiviere die Integration, um deine Einstellungen anzuwenden.",
+        "interrupted": "Eine frühere Änderung wurde unterbrochen. Lies die Reparaturhinweise und versuche es erneut.",
+        "invalid_restore_mode": "Wähle Aus oder Vorschau, um die Rechte zurückzusetzen.",
+        "journal_open": "Tessera bearbeitet noch eine frühere Änderung. Öffne die Reparaturhinweise.",
+        "journal_unconfirmed": "Tessera konnte den Vorgang nicht als gespeichert bestätigen. Öffne die Reparaturhinweise.",
+        "legacy_after_runtime": "Eine ältere Tessera-Version hat eine offene Änderung hinterlassen. Lies die Reparaturhinweise und wähle den Modus erneut.",
+        "legacy_apply_open": "Tessera hat eine offene Änderung aus einer älteren Version gefunden. Öffne die Reparaturhinweise.",
+        "line_unvalidated": "Tessera hat diese Home-Assistant-Version noch nicht geprüft. Suche nach einem Tessera-Update.",
+        "missing_default_group": "Tessera konnte seine Standardgruppe nicht vorbereiten. Öffne die Reparaturhinweise.",
+        "missing_group": "Eine Gruppe für die Wiederherstellung fehlt. Prüfe die betroffenen Konten in Home Assistant.",
+        "mode_mismatch": "Früher angewendete Rechte sind noch aktiv. Wähle den gewünschten Modus erneut, um deine Wahl zu bestätigen.",
+        "mode_unconfirmed": "Tessera konnte den gespeicherten Modus nicht bestätigen. Lies die Reparaturhinweise und versuche es erneut.",
+        "native_changed": "Während des Vorgangs haben sich Konten oder Rechte geändert. Prüfe deine Einstellungen und versuche es erneut.",
+        "native_mismatch": "Die Rechte in Home Assistant weichen von den erwarteten Rechten ab. Öffne die Reparaturhinweise.",
+        "native_unreadable": "Tessera konnte die aktuellen Rechte in Home Assistant nicht prüfen. Öffne die Reparaturhinweise.",
+        "native_writer_unavailable": "Tessera konnte die Wiederherstellung der Rechte nicht abschließen. Öffne die Reparaturhinweise.",
+        "no_apply_journal": "Tessera hat keinen Eintrag zur offenen Änderung gefunden. Öffne die Reparaturhinweise.",
+        "no_restore_journal": "Tessera hat keinen Eintrag zur Wiederherstellung gefunden. Öffne die Reparaturhinweise.",
+        "not_verifiable": "Tessera konnte nicht prüfen, ob die Rechte der gewünschten Änderung entsprechen. Öffne die Reparaturhinweise.",
+        "recovery_unreadable": "Tessera konnte die Angaben zum Wiederherstellen der Rechte nicht lesen. Öffne die Reparaturhinweise.",
+        "refused": "Tessera hat die Änderung gestoppt. Öffne die Reparaturhinweise.",
+        "restart_required": "Die Rechte sind zurückgesetzt. Prüfe sie nach dem nächsten HA-Neustart kurz in Home Assistant. Danach kannst du diesen Hinweis ignorieren.",
+        "restore_complete": "Home Assistant hat die zurückgesetzten Rechte bestätigt.",
+        "restore_pending": "Tessera hat das Zurücksetzen noch nicht bestätigt. Öffne die Reparaturhinweise.",
+        "restore_unfinished": "Tessera setzt die Rechte noch zurück. Öffne die Reparaturhinweise.",
+        "rolled_back": "Tessera hat die vorherigen Rechte wiederhergestellt. Lies die Reparaturhinweise und versuche es erneut.",
+        "rollback_failed": "Tessera konnte die vorherigen Rechte nicht wiederherstellen. Öffne die Reparaturhinweise.",
+        "runtime_invalid": "Der gespeicherte Tessera-Stand fehlt oder ist beschädigt. Lies die Reparaturhinweise und wähle einen Modus.",
+        "runtime_marker_unconfirmed": "Tessera konnte seine Einstellungen auf dem Datenträger nicht bestätigen. Öffne die Reparaturhinweise.",
+        "runtime_unconfirmed": "Tessera konnte seinen gespeicherten Stand nicht bestätigen. Öffne die Reparaturhinweise.",
+        "runtime_unreadable": "Tessera konnte seinen gespeicherten Stand nicht lesen. Öffne die Reparaturhinweise.",
+        "snapshot_missing": "Tessera findet die Rechte aus der Zeit vor der Installation nicht. Öffne die Reparaturhinweise.",
+        "snapshot_unconfirmed": "Tessera konnte die Sicherung der vorherigen Rechte nicht bestätigen. Öffne die Reparaturhinweise.",
+        "stale_binding": "Ein Konto hat sich während des Vorgangs geändert. Prüfe es in Home Assistant und versuche es erneut.",
+        "state_unconfirmed": "Tessera konnte die gespeicherten Angaben zur Wiederherstellung nicht bestätigen. Öffne die Reparaturhinweise.",
+        "status_unavailable": "Lies die Reparaturhinweise und versuche es erneut.",
+        "target_markers_unconfirmed": "Tessera konnte nicht bestätigen, zu welchen Objekten diese Rechte gehören. Öffne die Reparaturhinweise.",
+        "unconfirmed": "Tessera konnte den Abschluss der Änderung nicht bestätigen. Öffne die Reparaturhinweise.",
+        "unexpected_error": "Ein Fehler hat den Vorgang unterbrochen. Öffne die Reparaturhinweise.",
+        "unmanaged_policy_expansion": "Die Änderung würde einem Konto außerhalb von Tessera mehr Rechte geben. Prüfe seine Gruppenzuweisungen.",
+        "unsupported_version": "Tessera hat diese Home-Assistant-Version noch nicht geprüft. Suche nach einem Tessera-Update.",
+        "write_failed": "Home Assistant konnte eine Änderung an den Rechten nicht speichern. Öffne die Reparaturhinweise.",
+        "native_drift": "Die Rechte in Home Assistant haben sich geändert. Prüfe den Zugriff.",
+        "policy_missing": "Die gespeicherten Tessera-Regeln fehlen. Stelle die Regeln wieder her oder wähle Aus."
+      }
+    },
+    "directory_missing_action": {
+      "options": {
+        "keep": "Behalten",
+        "remove": "Löschen"
+      }
+    },
+    "directory_preview": {
+      "options": {
+        "empty": "Keine",
+        "not_calculated": "Nicht berechnet",
+        "unknown": "Prüfe diesen Hinweis und starte den Probelauf erneut.",
+        "missing_group": "(fehlt in Authentik)",
+        "inactive_account": "{account} ist in Authentik deaktiviert. Tessera schlägt keine Rolle vor.",
+        "incomplete": "Die Daten aus Authentik sind unvollständig. Prüfe deine globalen Leserechte.",
+        "duplicate_account": "Zwei Konten haben dieselbe Kennung. Prüfe die Konten in Authentik.",
+        "duplicate_group": "Zwei Gruppen haben dieselbe Kennung. Prüfe die Gruppen in Authentik.",
+        "duplicate_link": "Ein Konto oder Nutzer ist mehrfach verknüpft. Prüfe die OIDC-Anmeldungen in Home Assistant.",
+        "unknown_role": "Eine Rolle für {group} fehlt. Bearbeite oder lösche die Zuordnung.",
+        "invalid_managed": "Verzeichnisrollen fehlen in den lokalen Zuordnungen. Prüfe die Rollen in Tessera.",
+        "unknown_group": "Eine Gruppe fehlt in Authentik. Prüfe die Gruppen und deine globalen Leserechte.",
+        "group_depth": "Eine Kette von Obergruppen ist zu lang. Begrenze sie auf zehn Ebenen über der direkten Gruppe.",
+        "bulk_removal": "Zu viele Nutzer würden Rollen verlieren. Prüfe die Gruppen in Authentik und die Zuordnungen in Tessera.",
+        "unmanageable_user": "Tessera kann {user} nicht verwalten. Prüfe die Rechte in Home Assistant.",
+        "active_unknown": "Tessera konnte den Aktiv-Status von {account} nicht prüfen. Sieh in Authentik nach.",
+        "group_cycle": "Einige Obergruppen bilden eine Schleife. Prüfe die Gruppen in Authentik.",
+        "admin_not_allowed": "Tessera überspringt die Admin-Rolle {role} für {user}. Wenn du sie vergeben willst, erlaube Admin-Rollen für {group}.",
+        "managed_without_link": "Einige Nutzer haben Verzeichnisrollen ohne verknüpftes Konto. Prüfe ihre OIDC-Anmeldungen.",
+        "ambiguous_identity": "{account} ist mehrdeutig mit Home Assistant verknüpft ({users}). Prüfe die OIDC-Anmeldungen.",
+        "no_identity_match": "Keine OIDC-Anmeldung passt zu einem Authentik-Konto. Prüfe den Issuer und den Modus „hashed user ID“.",
+        "mapped_group_missing": "Tessera findet {group} in Authentik nicht. Prüfe deine Leserechte oder lösche die Zuordnung.",
+        "reason_invalid_url": "Gib eine gültige HTTPS-Discovery-Adresse von Authentik ein.",
+        "reason_issuer_mismatch": "Der Discovery-Issuer hat einen unerwarteten Ursprung oder weicht vom gespeicherten Issuer ab.",
+        "reason_auth_failed": "Authentik hat das API-Token abgelehnt. Prüfe die Leserechte und ob das Token abläuft: Dann wechselt Authentik den Schlüssel automatisch.",
+        "reason_cannot_connect": "Der Abruf bei Authentik ist fehlgeschlagen.",
+        "reason_invalid_response": "Die Antwort aus Authentik ist ungültig oder zu groß. Prüfe die Konten und Gruppen.",
+        "reason_token_privileged": "Verwende das Token eines Lesekontos ohne Superuser-Rechte.",
+        "reason_incomplete": "Authentik hat eine unvollständige Liste geliefert. Prüfe die globalen Leserechte und versuche es erneut.",
+        "reason_mapping_invalid": "Die Datei mit den Gruppenzuordnungen ist ungültig. Sichere und ersetze sie über „Abgleich ausschalten“. Dabei gehen die Zuordnungen verloren.",
+        "reason_mapping_save_failed": "Tessera konnte die Gruppenzuordnung auf der Platte nicht bestätigen. Prüfe den Speicher und versuch es erneut.",
+        "reason_directory_changed": "Die Verbindung hat sich geändert. Öffne die Tessera-Optionen erneut.",
+        "reason_directory_in_use": "Schalte den Abgleich aus, bevor du die Verbindung entfernst oder wechselst.",
+        "reason_directory_not_connected": "Verbinde zuerst Authentik.",
+        "reason_directory_local_invalid": "Die lokale Tessera-Konfiguration ist ungültig.",
+        "reason_directory_sync_off": "Schalte zuerst den Abgleich ein.",
+        "reason_directory_off_pending": "Ausschalten nicht abgeschlossen. Öffne „Abgleich ausschalten“, um fortzufahren.",
+        "reason_duplicate_account": "Zwei Konten haben dieselbe Kennung. Prüfe die Konten in Authentik.",
+        "reason_duplicate_group": "Zwei Gruppen haben dieselbe Kennung. Prüfe die Gruppen in Authentik.",
+        "reason_duplicate_link": "Ein Konto oder Nutzer ist mehrfach verknüpft. Prüfe die OIDC-Anmeldungen in Home Assistant.",
+        "reason_unknown_role": "Eine zugeordnete Rolle fehlt. Ändere oder lösche ihre Gruppenzuordnung.",
+        "reason_invalid_managed": "Verzeichnisrollen fehlen in den lokalen Zuordnungen. Prüfe die Rollen in Tessera.",
+        "reason_unknown_group": "Eine Gruppe fehlt in Authentik. Prüfe die Gruppen und deine globalen Leserechte.",
+        "reason_group_depth": "Eine Kette von Obergruppen ist zu lang. Begrenze sie auf zehn Ebenen über der direkten Gruppe.",
+        "reason_bulk_removal": "Viele Personen würden Rollen verlieren. Prüfe die Gruppen und Zuordnungen, bevor du die Entzüge freigibst.",
+        "reason_multiple_missing": "Mehrere Authentik-Konten fehlen. Prüfe die Konten und Leserechte, bevor du die Entzüge freigibst.",
+        "reason_unmanageable_user": "Tessera kann einige Nutzer nicht verwalten. Prüfe ihre Rechte in Home Assistant.",
+        "reason_active_unknown": "Tessera konnte nicht prüfen, ob alle Konten aktiv sind. Prüfe sie in Authentik.",
+        "reason_admin_not_allowed": "Tessera hat eine Admin-Rolle übersprungen. Prüfe, ob die Gruppenzuordnung Admin-Rollen vergeben darf.",
+        "reason_ambiguous_identity": "Einige OIDC-Anmeldungen passen zu mehreren Verknüpfungen. Prüfe die Anmeldungen und vergib betroffene Rollen von Hand, wenn du ihre Herkunft zurücksetzen willst.",
+        "reason_admin_unclear": "Ein Konto hat nach dem Entzug weiter Admin-Rechte. Prüfe seine Gruppen in Home Assistant.",
+        "reason_provenance_lost": "Tessera kennt die Herkunft der Rollen nicht. Öffne „Herkunft bestätigen“ oder schalte den Abgleich aus und wähle „Rollen behalten“.",
+        "reason_group_cycle": "Einige Obergruppen bilden eine Schleife. Prüfe die Gruppen in Authentik.",
+        "reason_managed_without_link": "Einige Nutzer haben Verzeichnisrollen ohne verknüpftes Konto. Prüfe ihre OIDC-Anmeldungen.",
+        "reason_no_identity_match": "Keine OIDC-Anmeldung passt zu einem Authentik-Konto. Prüfe den Issuer und den Modus „hashed user ID“.",
+        "reason_config_save_failed": "Tessera konnte die Änderung auf dem Datenträger nicht bestätigen. Prüfe den Speicher und versuche es erneut.",
+        "proposal_changed": "Die Vorschau hat sich geändert. Prüfe sie erneut.",
+        "reason_directory_file_lost": "Die Datei mit den Gruppenzuordnungen fehlt oder ist ungültig. Öffne „Abgleich ausschalten“.",
+        "mapping_live": "Deine Änderung wirkt beim nächsten Abgleich ohne Vorschau.",
+        "off_withdraw": "Verwaltete Rollen entziehen",
+        "off_keep": "Rollen behalten, als von Hand vergeben"
+      }
+    },
+    "directory_off_action": {
+      "options": {
+        "withdraw": "Verwaltete Rollen entziehen",
+        "keep": "Rollen behalten, als von Hand vergeben"
+      }
+    },
+    "directory_status": {
+      "options": {
+        "off": "Der Verzeichnisabgleich ist aus.",
+        "never": "Der erste Verzeichnisabgleich steht noch aus.",
+        "ok": "Der Verzeichnisabgleich ist abgeschlossen.",
+        "error": "Beim Verzeichnisabgleich ist ein Fehler aufgetreten.",
+        "waiting_approval": "Der Verzeichnisabgleich wartet auf deine Freigabe.",
+        "provenance_lost": "Der Verzeichnisabgleich steht still, weil die Herkunft der Rollen unklar ist.",
+        "saved_not_applied": "Tessera hat die Verzeichnisrollen gespeichert. Sie sind noch nicht wirksam.",
+        "last_success": "Letzter erfolgreicher Abgleich: {time}.",
+        "managed_users": "Konten mit verwalteten Rollen: {count}.",
+        "unknown": "Prüfe die Tessera-Optionen oder die Reparaturhinweise."
+      }
+    }
+  },
+  "exceptions": {
+    "config_save_failed": {
+      "message": "Tessera konnte die gespeicherte Konfiguration nicht bestätigen."
+    },
+    "managed_role_admin": {
+      "message": "Eine vom Verzeichnis verwaltete Rolle kann nicht zur Admin-Rolle werden. Schalte zuerst den Abgleich aus oder vergib die Rolle von Hand."
+    },
+    "directory_sync_failed": {
+      "message": "Tessera konnte den Verzeichnisabgleich nicht abschließen."
+    },
+    "directory_sync_off": {
+      "message": "Der Verzeichnisabgleich ist ausgeschaltet."
+    },
+    "directory_sync_waiting": {
+      "message": "Rollenentzüge aus dem Verzeichnis warten auf Freigabe."
+    },
+    "directory_sync_unapplied": {
+      "message": "Die Verzeichnisänderungen sind gespeichert und warten auf die Anwendung."
+    },
+    "directory_sync_provenance": {
+      "message": "Bestätige vor dem Abgleich die Herkunft der bestehenden Rollen."
+    },
+    "saved_not_applied": {
+      "message": "Die gespeicherten Einstellungen wirken noch nicht vollständig. Aktueller Stand: {effective}. {reason}"
+    },
+    "mode_not_reached": {
+      "message": "Tessera konnte den gewünschten Modus nicht bestätigen. Aktueller Stand: {effective}. {reason}"
+    },
+    "policy_missing": {
+      "message": "Die gespeicherten Tessera-Regeln fehlen. Stelle die Regeln wieder her oder wähle Aus."
+    },
+    "mapping_invalid": {
+      "message": "Die Datei mit den Gruppenzuordnungen ist ungültig. Sichere und ersetze sie über „Abgleich ausschalten“. Dabei gehen die Zuordnungen verloren."
+    },
+    "mapping_save_failed": {
+      "message": "Tessera konnte die Gruppenzuordnung auf der Platte nicht bestätigen. Prüfe den Speicher und versuch es erneut."
+    }
+  },
+  "issues": {
+    "grants_review": {
+      "title": "Übernommene Rechte prüfen",
+      "description": "{count} Ziele sind jünger als die Tessera-Installation. Prüfe, ob die Rechte für diese Objekte gelten sollen."
+    },
+    "enforce_block_pending": {
+      "title": "Die bisherigen Tessera-Rechte gelten weiter",
+      "description": "Entzüge und neue Konten sind noch nicht berücksichtigt. Nutze die Tessera-Vorabprüfung. Eintrag {entry_id} ({reason})."
+    },
+    "enforce_fail_safe": {
+      "title": "Tessera ist zur Vorschau gewechselt",
+      "description": "Die neuen Rechte wirken nicht. Nutze die Tessera-Vorabprüfung. Eintrag {entry_id} ({reason})."
+    },
+    "storage_replaced": {
+      "title": "Tessera hat die beschädigte Konfiguration ersetzt",
+      "description": "Tessera hat beim Wiederherstellen der Home-Assistant-Rechte Standardwerte gespeichert. Die Sicherung liegt unter .storage/{backup}. Nach einem erfolgreichen Modellimport verschwindet dieser Hinweis."
+    },
+    "runtime_attention": {
+      "title": "Die aktuellen Rechte sind unbestätigt",
+      "description": "Prüfe den Zugriff in Home Assistant. Eintrag {entry_id} ({reason})."
+    },
+    "native_drift": {
+      "title": "Die Rechte in Home Assistant haben sich geändert",
+      "description": "Beim Start galten andere Rechte als zuletzt von Tessera bestätigt. Prüfe den Zugriff in Home Assistant. Eintrag {entry_id} ({reason})."
+    },
+    "users_without_group": {
+      "title": "Tessera hat Konten ohne Gruppe gefunden",
+      "description": "{reason} verwaltete Konten haben keine Home-Assistant-Gruppe. Prüfe ihren Zugriff in Home Assistant. Eintrag {entry_id} (users_without_group)."
+    },
+    "lifecycle_restore": {
+      "title": "Tessera muss Rechte noch zurücksetzen",
+      "description": "Lade Tessera neu oder installiere es erneut, um das Zurücksetzen fortzusetzen. Eintrag {entry_id} ({reason})."
+    },
+    "admin_handover": {
+      "title": "Tessera braucht ein zweites aktives Admin-Konto",
+      "description": "Richte in Home Assistant ein zweites aktives Konto mit Admin- oder Eigentümerrechten ein. Versuche es dann erneut. Eintrag {entry_id} (admin_handover)."
+    },
+    "admin_unclear": {
+      "title": "Die Herkunft von Admin-Rechten ist unklar",
+      "description": "Bei {reason} verwalteten Konten ist unklar, woher die Admin-Rechte kommen. Prüfe zuerst, ob du dich mit einem zweiten aktiven Konto mit Admin- oder Eigentümerrechten anmelden kannst. Soll Tessera die Rechte verwalten, behalte die Tessera-Admin-Rolle und schalte Administrator in Home Assistant aus. Soll das Konto keine Admin-Rechte haben, entziehe ihm die Rolle und schalte Administrator aus. Soll Home Assistant die Rechte verwalten, entziehe die Rolle und schalte Administrator aus. Warte, bis der Hinweis für das Konto verschwunden ist. Schalte Administrator dann wieder ein (admin_unclear)."
+    },
+    "restore_fail_safe": {
+      "title": "Das Zurücksetzen ist noch nicht bestätigt",
+      "description": "Prüfe die betroffenen Konten in Home Assistant. Eintrag {entry_id} ({reason})."
+    },
+    "restart_required": {
+      "title": "Rechte nach dem Neustart prüfen",
+      "description": "Die Rechte sind zurückgesetzt. Prüfe sie nach dem nächsten HA-Neustart kurz in Home Assistant. Danach kannst du diesen Hinweis ignorieren. ({reason})"
+    },
+    "directory_stale": {
+      "title": "Seit über einer Stunde kein erfolgreicher Abgleich",
+      "description": "Prüfe die Authentik-Verbindung, das Token und den Abgleich im Tessera-Panel."
+    },
+    "directory_waiting": {
+      "title": "Entzüge warten auf deine Freigabe",
+      "description": "Prüfe deine Konten, Gruppen und Leserechte in Authentik. Öffne danach „Entzüge freigeben“ in den Tessera-Optionen."
+    },
+    "directory_provenance": {
+      "title": "Die Herkunft der Verzeichnisrollen ist unklar",
+      "description": "Öffne die Tessera-Optionen. Mit „Herkunft bestätigen“ gelten vorhandene Rollen als von Hand vergeben. Ist die Verzeichnisdatei weg oder beschädigt, wähle „Abgleich ausschalten“."
+    },
+    "directory_provenance_file_lost": {
+      "title": "Die Herkunft der Verzeichnisrollen ist unklar",
+      "description": "Die Datei mit den Gruppenzuordnungen fehlt oder ist ungültig. Öffne „Abgleich ausschalten“."
+    }
+  },
+  "services": {
+    "sync_directory": {
+      "name": "Verzeichnis abgleichen",
+      "description": "Ruft Authentik ab und gleicht verwaltete Rollen ab."
+    },
+    "recompile": {
+      "name": "Neu berechnen",
+      "description": "Berechne die Rechte für alle geladenen Tessera-Einträge neu. Im Modus Rechte anwenden übernimmt Home Assistant die Rechte nach erfolgreicher Prüfung. Wenn Tessera den Modus nicht bestätigen kann, siehst du eine Fehlermeldung."
+    },
+    "acknowledge_component": {
+      "name": "Integration bestätigen",
+      "description": "Erlaube das Anwenden der Rechte trotz dieser Integration. Die Bestätigung gilt für den aktuell installierten Stand. Wenn Tessera den Modus nicht bestätigen kann, siehst du eine Fehlermeldung.",
+      "fields": {
+        "domain": {
+          "name": "Integrationskennung",
+          "description": "Gib die Kennung der Integration an, die du bestätigen möchtest."
+        }
+      }
+    },
+    "revoke_component_ack": {
+      "name": "Bestätigung zurücknehmen",
+      "description": "Nimm die Bestätigung für die Integration zurück und berechne die Rechte neu. Wenn Tessera den Modus nicht bestätigen kann, siehst du eine Fehlermeldung.",
+      "fields": {
+        "domain": {
+          "name": "Integrationskennung",
+          "description": "Gib die Kennung der Integration an, deren Bestätigung du zurücknehmen möchtest."
+        }
+      }
+    },
+    "set_membership": {
+      "name": "Rollen zuweisen",
+      "description": "Weise einem Home-Assistant-Konto Tessera-Rollen zu. Wenn Tessera den Modus nicht bestätigen kann, siehst du eine Fehlermeldung.",
+      "fields": {
+        "user_id": {
+          "name": "Kontokennung",
+          "description": "Gib die Kennung des Home-Assistant-Kontos an."
+        },
+        "role_ids": {
+          "name": "Rollenkennungen",
+          "description": "Gib die Kennungen der gewünschten Rollen an. Mit einer leeren Liste entfernst du alle Tessera-Rollen des Kontos."
+        }
+      }
+    },
+    "set_floor_grant": {
+      "name": "Etagenrechte festlegen",
+      "description": "Vergib oder entferne Lese- und Steuerungsrechte einer Rolle für eine Etage. Wenn Tessera den Modus nicht bestätigen kann, siehst du eine Fehlermeldung.",
+      "fields": {
+        "floor_id": {
+          "name": "Kennung für Etage",
+          "description": "Gib die Home-Assistant-Kennung für Etage an."
+        },
+        "role_id": {
+          "name": "Rollenkennung",
+          "description": "Gib die Kennung der Tessera-Rolle an, deren Rechte du ändern möchtest."
+        },
+        "read": {
+          "name": "Lesen",
+          "description": "Erlaube das Lesen. Steuerungsrechte schließen Lesen ein."
+        },
+        "control": {
+          "name": "Steuern",
+          "description": "Erlaube das Steuern. Schalte Lesen und Steuern aus, um diese Rechte zu entfernen."
+        }
+      }
+    },
+    "set_label_grant": {
+      "name": "Label-Rechte festlegen",
+      "description": "Vergib oder entferne Lese- und Steuerungsrechte für ein Label. Das Label kann an der Entität, am Gerät oder am Bereich gesetzt sein. Wenn Tessera den Modus nicht bestätigen kann, siehst du eine Fehlermeldung.",
+      "fields": {
+        "label_id": {
+          "name": "Kennung für Label",
+          "description": "Gib die Home-Assistant-Kennung für Label an."
+        },
+        "role_id": {
+          "name": "Rollenkennung",
+          "description": "Gib die Kennung der Tessera-Rolle an, deren Rechte du ändern möchtest."
+        },
+        "read": {
+          "name": "Lesen",
+          "description": "Erlaube das Lesen. Steuerungsrechte schließen Lesen ein."
+        },
+        "control": {
+          "name": "Steuern",
+          "description": "Erlaube das Steuern. Schalte Lesen und Steuern aus, um diese Rechte zu entfernen."
+        }
+      }
+    },
+    "import": {
+      "name": "Modell importieren",
+      "description": "Importiere Rollen, Zuweisungen oder Rechte. Jede angegebene Kategorie ersetzt die bisherige Kategorie vollständig. Wenn Tessera den Modus nicht bestätigen kann, siehst du eine Fehlermeldung.",
+      "fields": {
+        "roles": {
+          "name": "Rollen",
+          "description": "Ordne jeder Rollenkennung Namen und bei Bedarf is_admin zu."
+        },
+        "memberships": {
+          "name": "Rollenzuweisungen",
+          "description": "Ordne jeder Kontokennung eine Liste von Rollenkennungen zu."
+        },
+        "area_grants": {
+          "name": "Bereichsrechte",
+          "description": "Gib je Bereich und Rolle an, ob Lesen oder Steuern erlaubt ist."
+        },
+        "floor_grants": {
+          "name": "Etagenrechte",
+          "description": "Gib je Etage und Rolle an, ob Lesen oder Steuern erlaubt ist."
+        },
+        "entity_overrides": {
+          "name": "Entitätsrechte",
+          "description": "Gib je Entität und Rolle an, ob Lesen oder Steuern erlaubt ist."
+        },
+        "label_grants": {
+          "name": "Label-Rechte",
+          "description": "Gib je Label und Rolle an, ob Lesen oder Steuern erlaubt ist."
+        }
+      }
+    },
+    "clear_suspended_grants": {
+      "name": "Ausgesetzte Rechte löschen",
+      "description": "Lösche Rechte, deren ursprüngliches Ziel fehlt oder ersetzt wurde. Wenn Tessera den Modus nicht bestätigen kann, siehst du eine Fehlermeldung."
+    },
+    "preflight": {
+      "name": "Anwendung der Rechte prüfen",
+      "description": "Prüfe, ob Tessera die Rechte anwenden könnte. Du siehst den aktuellen Status, ausgesetzte Rechte, blockierende Integrationen und Konflikte zwischen Rollen."
+    },
+    "set_mode": {
+      "name": "Modus wählen",
+      "description": "Wähle Aus zum Zurücksetzen, Vorschau zum Prüfen oder Rechte anwenden zum Übernehmen der Tessera-Rechte. Wenn Tessera den Modus nicht erreicht, siehst du eine Fehlermeldung.",
+      "fields": {
+        "mode": {
+          "name": "Modus",
+          "description": "Wähle off (Aus), monitor (Vorschau) oder enforce (Rechte anwenden)."
+        }
+      }
+    }
+  }
+}

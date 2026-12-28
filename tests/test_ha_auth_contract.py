@@ -3,8 +3,7 @@
 Tessera's enforce path writes through a small subset of HA's private auth store
 (``AuthStore._groups``, ``AuthStore._data_to_save``, ``models.Group``, and the
 ``permissions`` policy shape). Every other test in this suite exercises that
-path through ``FakeHass``/``FakeGroup`` doubles, which by construction keep
-matching the Protocols in ``auth_adapter`` even after HA changes underneath.
+path through test doubles or verifies the result of a transaction.
 
 These tests close that blind spot: they assert the same subset against whatever
 Home Assistant is actually installed, so a breaking upstream change surfaces as
@@ -15,6 +14,7 @@ box. See docs/MAINTENANCE.md for the validation workflow.
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 
 import pytest
 from custom_components.tessera.auth_adapter import (
@@ -69,7 +69,7 @@ def test_installed_ha_line_is_validated() -> None:
 
 
 def test_installed_auth_store_exposes_the_internals_tessera_writes_through() -> None:
-    """The private auth-store subset behind ``AuthStoreLike`` still exists."""
+    """The private auth-store subset used by the native writer still exists."""
     from homeassistant.auth.auth_store import AuthStore
 
     assert callable(getattr(AuthStore, "async_get_groups", None))
@@ -113,3 +113,60 @@ def test_installed_permissions_accept_tesseras_allow_only_policy_shape() -> None
 
     assert permissions.check_entity("light.kitchen", "read") is True
     assert permissions.check_entity("light.hallway", "read") is False
+
+
+@pytest.fixture
+def hass_config_dir(tmp_path: Path) -> str:
+    """Keep the real auth storage inside the test directory."""
+    return str(tmp_path)
+
+
+@pytest.fixture
+def hass_storage() -> dict:
+    """Allow HA to read and write real Store files instead of mocked data."""
+    return {}
+
+
+@pytest.fixture
+def isolated_hass(hass, tmp_path):
+    """Check that the test's auth writes reach only the temporary directory."""
+    assert (
+        Path(hass.config.config_dir).resolve() == tmp_path.resolve()
+    ), "FAIL_TARGET_ISOLATION"
+    return hass
+
+
+async def test_installed_auth_storage_can_be_confirmed_and_reopened(
+    isolated_hass,
+) -> None:
+    """Exercise all Store constructor options used for auth readback."""
+    from custom_components.tessera.native_writer import NativeWriter
+    from homeassistant.auth.auth_store import AuthStore
+    from homeassistant.helpers.storage import Store
+
+    hass = isolated_hass
+    user = await hass.auth.async_create_user("member", group_ids=["system-users"])
+    auth = hass.auth._store
+    store = auth._store
+    for attribute in (
+        "key",
+        "version",
+        "minor_version",
+        "path",
+    ):
+        assert hasattr(store, attribute), f"Auth Store lost {attribute}"
+    expected_options = {
+        "minor_version",
+        "read_only",
+    }
+    parameters = inspect.signature(Store).parameters
+    assert expected_options <= parameters.keys()
+    assert inspect.iscoroutinefunction(Store.async_load)
+    assert inspect.iscoroutinefunction(Store.async_save)
+
+    assert await NativeWriter(hass).flush_confirmed()
+    reloaded = AuthStore(hass)
+    await reloaded.async_load()
+    user_on_disk = await reloaded.async_get_user(user.id)
+    assert user_on_disk is not None
+    assert [group.id for group in user_on_disk.groups] == ["system-users"]

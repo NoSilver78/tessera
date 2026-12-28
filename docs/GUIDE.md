@@ -7,7 +7,7 @@
 [Deutsch](GUIDE.de.md) · **English**
 
 [![HACS](https://img.shields.io/badge/HACS-Default%20Store-41BDF5.svg?style=flat-square)](https://github.com/NoSilver78/tessera)
-[![Version](https://img.shields.io/badge/version-0.9.6-blue.svg?style=flat-square)](https://github.com/NoSilver78/tessera/releases)
+[![Version](https://img.shields.io/badge/version-0.10.0-blue.svg?style=flat-square)](https://github.com/NoSilver78/tessera/releases)
 [![HA](https://img.shields.io/badge/Home%20Assistant-2026.7.x%20--%202026.12.x-41BDF5.svg?style=flat-square)](#prerequisites)
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](../LICENSE)
 
@@ -78,19 +78,19 @@ differ helps you pick the right tool.
 | **Tessera** | **Native** HA `PolicyPermissions` written into the auth store — **no monkeypatch, no core fork** | **Area / Floor as a first-class axis** × role × *view / operate / change* | **Living dimension** — re-resolved on every compile | `off → monitor → enforce`, fail-closed gate + snapshot/restore |
 | [`SamAthanas/user-rbac`](https://github.com/SamAthanas/user-rbac) | Middleware that **intercepts / patches core service calls** (its README notes this may break on HA updates) | role × domain / entity, action-level | — | enable/disable component |
 | [`Darkdragon14/ha-access-control-manager`](https://github.com/Darkdragon14/ha-access-control-manager) | Native HA group permissions | group × entity, read / write | one-shot bulk helper (later entities with the same label do **not** inherit automatically, per its README) | direct group edits |
+| [`FezVrasta/ha-rbac`](https://github.com/FezVrasta/ha-rbac) | Proxy in front of Home Assistant (alpha according to the project) | — | — | — |
 
 **What sets Tessera apart:**
 
-- **No core patching.** Because rights compile into HA's *native* group `PolicyPermissions`, disabling
-  Tessera returns HA to stock behaviour — there is no interception layer that a core update can break,
-  and nothing to unwind by hand.
+- **No core patching.** Tessera uses HA's native group permissions. Set `off` before disabling
+  Tessera and verify that access has returned to the expected state.
 - **Area / floor as the primary axis.** You grant the way you think about your house; entity-level
   detail is available on expand but is not the unit of work.
 - **Labels stay live.** A label grant is re-resolved on every compile, so an entity tagged later is
-  covered automatically without re-touching the grant.
+  covered after the next successful apply while the grant still matches its label.
 - **Monitor-first safety.** You watch computed verdicts in `monitor` before anything is ever written,
   behind a fail-closed gate sequence (version guard → compile → D9 gate → linter → lockout precheck →
-  immutable snapshot → apply), with automatic restore on any error.
+  confirmed snapshot → apply), with journaled rollback on write failure.
 
 This is a positioning note, not a verdict: `user-rbac` is popular and mature if you want simple
 action-blocking and accept an interception layer; `ha-access-control-manager` fits if you already
@@ -130,13 +130,13 @@ flowchart LR
 > **private HA auth APIs** without a stability guarantee and checks the version at the `YEAR.MONTH`
 > feature-line granularity — the level at which HA ships breaking auth-store changes. Any **patch**
 > inside a validated line is accepted; on an **unvalidated monthly release** the write path is
-> **fail-closed** and Tessera stays in read-only `monitor`. See
+> **fail-closed**. Applied rules stay in effect. See
 > [The version guard](#the-version-guard-and-ha-updates).
 
 | Requirement | Value / note |
 |---|---|
 | Home Assistant (for `enforce`) | **the 2026.7–2026.12 lines** (`SUPPORTED_HA_AUTH_FEATURES`; latest validated release 2026.12.0) |
-| Home Assistant (for `off`/`monitor`) | any version — `monitor` is read-only and never writes |
+| Home Assistant (for `off`/`monitor`) | Preview without enforce writes. Restore uses the public auth API. |
 | HACS | installed (Tessera is in the HACS default store) |
 | Access | **administrator** (panel, options and services are admin-only) |
 | Test account | a **non-admin** account to verify (admins are never restricted, by bypass) |
@@ -176,8 +176,8 @@ Tessera has three modes. **The default is non-intrusive — start with `monitor`
 
 | Mode | Effect |
 |---|---|
-| `off` | Tessera does nothing. |
-| `monitor` | Tessera **computes** the rights and shows deviations (panel + logs), but **writes nothing** to the auth store. Safe for onboarding. |
+| `off` | Releases Tessera bindings and stops preview and enforcement. |
+| `monitor` | Restores bindings when leaving `enforce`. Then computes the preview and shows deviations in the panel and logs. |
 | `enforce` | Tessera **writes** the compiled rights into the HA auth store (native group `PolicyPermissions` + rebind of `group_ids`) and really intervenes in access. |
 
 **Set the mode** — via the configuration page:
@@ -258,13 +258,59 @@ A **membership** maps an **HA user** to one or more roles (`by_user`). Set via t
 > (allow-nothing) — so they see nothing, rather than accidentally everything.
 
 > [!NOTE]
-> `by_group` (roles from Authentik/OIDC groups) is **deferred**. Currently `by_user` per `user_id`
+> `by_group` (roles from Authentik/OIDC groups) is stored and currently has no effect. Currently `by_user` per `user_id`
 > applies. For the OIDC setup see [FAQ](#faq).
 
 The whole model can also be provisioned in **one** idempotent call — see
 [`tessera.import`](#services--reference).
 
 ---
+
+### Authentik role preview
+
+1. In Authentik, give a dedicated non-superuser service account the global permissions
+   `authentik_core.view_user` and `authentik_core.view_group` through a role. Create a
+   token with the **API Token** intent and turn expiry off. Authentik changes the key of
+   expiring API tokens automatically, after as little as 30 minutes depending on its
+   settings, and Tessera then loses access. Delete the token when you no longer need it.
+   Object-specific permissions can return partial lists that look complete.
+2. Open **Tessera → Configure → Connect Authentik**. Enter the HTTPS OIDC discovery URL
+   used by `hass-oidc-auth` and the API token. Use Authentik's **hashed user ID** subject
+   mode so Tessera can match existing Home Assistant OIDC credentials.
+3. Choose **Map a group**, then **Preview**. Check the proposed grants and withdrawals.
+   The preview leaves Home Assistant users and permissions unchanged.
+4. Choose **Turn on directory sync**. In `hass-oidc-auth`, require existing users
+   (`require_existing_user`), turn off automatic name linking after setup
+   (`automatic_user_linking`), and leave `roles.admin` unset. Confirm the preview and
+   the OIDC settings. You can choose to let the sync take over individual matching
+   roles you assigned manually. The dialog lists those assignments before you confirm.
+
+With **Enforce**, Home Assistant applies the synchronized role assignments. Tessera
+checks Authentik every five minutes. Withdrawals for existing accounts need a second
+read during that run. Deleted Authentik accounts need two successful runs. If a
+withdrawal needs your approval, check the change under **Approve role withdrawals**.
+The panel shows the most recent success and any outstanding action. As an admin,
+you can run `tessera.sync_directory` to sync immediately.
+
+If Authentik is unreachable, the previous assignments stay in place. Its API can return
+a partial list that looks complete. When some accounts disappear from the list, Tessera
+may ask for approval. A role withdrawn for a missing account can return once it reappears.
+
+Saving a user's roles manually makes all the selected roles manual. If you leave out a
+role that is still backed by a group, it returns as a managed role on the next sync.
+To stop a grant permanently, change the relevant group or mapping.
+
+**Before downgrading, turn off directory sync and wait until the change takes effect.**
+Under **Turn off directory sync**, choose whether to withdraw managed roles or keep
+them as manual assignments. You can do this even if the group mapping file is missing
+or damaged. **Confirm role origin** resumes an enabled sync immediately. Existing
+roles then count as manual assignments and Tessera will no longer withdraw them
+automatically.
+
+Home Assistant stores the token in the integration config entry under `.storage` and
+includes it in Home Assistant backups. After turning off the sync, use **Remove Authentik
+connection** to delete the saved connection and group mappings.
+
 
 ## The "Tessera" admin panel (Area-Board)
 
@@ -322,10 +368,14 @@ Run the **`tessera.preflight`** action (Developer Tools → Actions, "return res
 
 Only when `would_enforce_succeed: true` and `blocked_reason: null` is everything ready.
 
+Preflight also reports `status`, suspended targets (`suspended`), inactive group mappings
+(`inactive_group_mappings`) and accounts with global read access (`global_read_users`).
+
 ### Step 2 — The fail-closed gate sequence
 
-When switching to `enforce`, Tessera runs a chain that safely falls back to `monitor` on **any** error
-(no half-applied state):
+A blocked first attempt at `enforce` can fall back to `monitor`. With running `enforce`, the prior
+state remains in effect and Tessera reports `stale`. After a write failure, Tessera attempts to
+restore the previous state.
 
 ```
 Version → Resolver/Store → Compile → D9 gate → Linter → Lockout precheck → Snapshot → Apply
@@ -345,6 +395,26 @@ user (filtered):
 Sign in with the **non-admin test account**: it should only see/operate the permitted areas/entities.
 `tessera.preflight` should still report `mode: enforce`, and **Settings → System → Repairs** must show
 **no** Tessera issue.
+
+### Status in the panel
+
+The open panel updates its status every 30 seconds while visible.
+
+The panel shows the requested mode and the effective status (`status.effective` in preflight).
+If they differ, read the reason shown and check **Settings → System → Repairs**.
+
+| Panel | Preflight | Meaning |
+|---|---|---|
+| Off | `off` | Tessera is off. |
+| Preview active | `monitor` | The preview is active. A blocked first attempt at `enforce` can fall back here. |
+| Permissions active | `enforced` | Tessera confirmed the applied permissions. |
+| Permissions out of date | `stale` | Running enforcement could not apply the update. Previous rights can remain in effect. Revocations and new accounts may still need to be accounted for. |
+| Earlier permissions still active | `legacy_live` | `off` or `monitor` is saved, but earlier Tessera permissions still apply. Explicitly select the desired mode again. |
+| Restore awaiting confirmation | `restore_pending` | The restore is in progress or unconfirmed. If asked to restart Home Assistant, do so and check the status again. |
+| Current permissions unconfirmed | `unknown` | Tessera cannot confirm the current permissions. Check Repairs. |
+
+The panel also counts suspended grants and accounts with global read access. It names accounts
+with unclear admin access and accounts without a group.
 
 ---
 
@@ -368,22 +438,14 @@ state until the block is resolved.
 > line, so patch updates keep working and only an **unvalidated monthly release** pauses
 > `enforce`.
 
-**What happens on an HA monthly update** (expected and safe):
+**What happens on an HA monthly update:**
 
-1. After an HA update to a **new monthly line** the feature line no longer matches → the write path is
-   **fail-closed** → Tessera falls back to `monitor` and raises the repair
-   **"Tessera fell back to monitor mode"**. (A patch update within the validated line keeps `enforce`.)
-2. **The already-applied enforcement persists** — the native `tessera:*` groups live in the HA auth
-   store and survive the restart. Your residents stay restricted; Tessera just no longer actively
-   manages it.
-3. The fallback **persists the mode as `monitor`**. After the guard is raised you therefore have to set
-   `enforce` **again explicitly**.
-4. Once a new Tessera version verifies + supports the new HA version: update, then set `enforce` again
-   (idempotent — no interruption).
-
-> [!NOTE]
-> In practice: **every HA core update safely pauses `enforce`** until Tessera catches up. That is the
-> deliberate security trade-off of the private-API dependency.
+1. An unvalidated monthly release blocks new enforce writes.
+2. Applied groups remain in the auth store. Tessera keeps `enforce` as the requested mode and
+   reports `stale` or an unconfirmed operation.
+3. Once Tessera supports the line, it can apply the still-requested mode again.
+4. Use `off` or `monitor` to release bindings through the public auth API. Check permissions
+   after the next HA restart. Repairs identifies any pending restore if a required group is absent.
 
 ### Owner & admin bypass
 
@@ -394,8 +456,10 @@ state until the block is resolved.
 
 ### Allow-only
 
-Tessera only grants (additive). There are no deny rules; Tessera never overrides HA's own admin rights.
-Where floor and area overlap, the result is their **union** (marked "doppelt" in the panel).
+Tessera grants permissions additively. Where floor and area overlap, the result is their **union**
+(marked "doppelt" in the panel). Native HA administrator rights remain. Tessera revokes admin rights
+it demonstrably granted when the role is removed. HA's `system-read-only` group keeps read access
+to all entities. The panel and preflight count affected managed accounts.
 
 ### Label breadth & inheritance
 
@@ -406,18 +470,40 @@ count. Labels are tagged in HA first — Tessera grants an existing label, it do
 
 ### Known leak paths
 
-HA permissions do **not** act identically on every surface. Tessera **cannot** close these HA-internal
-paths — named honestly here:
-
 > [!CAUTION]
-> - **`render_template` / template sensors** can read states of entities a user has no UI access to —
->   values can leak indirectly.
-> - **Logbook / History** may, depending on HA version, show events of restricted entities.
-> - **Assist / Conversation** can query states or trigger actions that partly bypass the permission
->   layer.
->
-> If these paths matter to you, add HA-side measures (exclude entities from Assist, limit template
-> exposure).
+> Tessera helps prevent unintended use. See the [security policy](../SECURITY.md#bekannte-grenzen-kein-bug--by-design-dokumentiert)
+> for HA features that entity permissions cover only partially. Home Assistant filters history by
+> read permission.
+
+- **Area as a service target.** HA can reject the entire call if the account cannot control a
+  controllable entity in the area. Grant control for the whole area or target permitted entities
+  individually. Observed on Home Assistant 2026.7.0.
+
+### Suspended grants
+
+If a target is missing or Tessera no longer recognizes it as the same object, Tessera suspends its
+grant when it recalculates. This can happen when an entity ID changes or an object is recreated
+under the same ID. Check marked targets in the panel and grant the access you want again. Editing
+a cell on a suspended target removes its old grants. The `tessera.clear_suspended_grants` action
+deletes all currently suspended grants.
+
+During an upgrade, Tessera associates existing grants with today's targets. Check Repairs for a
+notice about targets created since you set up Tessera. Tessera may be unable to spot replacements
+that happened before the upgrade.
+
+### Resolve unclear admin access
+
+When applying permissions, Tessera preserves admin access of unclear origin and names the affected
+accounts in the panel. Before changing admin access, make sure you can sign in as a second active
+owner or administrator. Open the affected account under **Settings → People → Users** and choose:
+
+| Desired admin access | What to do |
+|---|---|
+| Through Tessera | Keep the Tessera admin role and turn off **Administrator** in Home Assistant. Tessera regrants access when it applies successfully. |
+| None | Remove the Tessera admin role and turn off **Administrator** in Home Assistant. |
+| Directly through Home Assistant | Remove the Tessera admin role and turn off **Administrator**. Wait until Tessera sees it switched off and the notice disappears. Then turn **Administrator** back on. |
+
+Restoring access can remove admin rights of unclear origin. Resolve them before switching to `off`.
 
 ### The D9 gate
 
@@ -432,18 +518,18 @@ under `d9`.
 
 | `blocked_reason` / `refused_reason` | Meaning | Remedy |
 |---|---|---|
-| `version` | HA version ≠ tested version | wait for / install a matching Tessera version |
+| `version` | HA monthly line is unvalidated | wait for / install a matching Tessera version |
 | `d9` | a custom component blocks (auth surface, not acknowledged) | review the component, `acknowledge_component` if OK |
-| `lockout` | apply would lock out owner/admin | fix the model (the precheck prevents the write) |
+| `admin_handover` | apply would remove the last active administrator | set up a second active admin or owner account |
 | `allow-only` | a policy shape violates allow-only | review model/import |
-| `write-error` | write error at the auth store | check logs; Tessera stays fail-safe on `monitor` |
+| `write_failed` | apply write failed | check the panel and Repairs for rollback or a pending operation |
 
 ---
 
 ## Services & reference
 
 All services are **admin-only**. Mode- and grant-changing services run through the guarded,
-fail-safe-to-monitor path.
+apply path. Changes can be stored while a blocker prevents them from taking effect. The action reports this as an error.
 
 | Service | Fields | Purpose |
 |---|---|---|
@@ -455,6 +541,7 @@ fail-safe-to-monitor path.
 | `tessera.set_label_grant` | `label_id`, `role_id`, `read`, `control` (all required) | set/remove a label grant |
 | `tessera.acknowledge_component` | `domain` (required) | acknowledge a D9-blocking component |
 | `tessera.revoke_component_ack` | `domain` (required) | revoke a D9 acknowledgement |
+| `tessera.clear_suspended_grants` | — | delete suspended grants |
 | `tessera.import` | `roles`, `memberships`, `area_grants`, `floor_grants`, `label_grants`, `entity_overrides` (all object, optional) | provision the whole model in **one** idempotent call (provided = replaced, omitted = kept) |
 
 > [!TIP]
@@ -499,12 +586,12 @@ the ones that today have **no point-and-click path** and need a service or `impo
 
 ### "Tessera fell back to monitor mode" (repair)
 
-The enforce path fell back to `monitor`, fail-closed. Most common cause after an **HA update**: the
-[version guard](#the-version-guard-and-ha-updates). Run `tessera.preflight` and read `blocked_reason`:
+A blocked first apply can fall back to `monitor`. When Tessera has already applied rights, it
+keeps `enforce` as the requested mode. Run `tessera.preflight` and read `blocked_reason`:
 
-- `version` → the HA version doesn't match. The native enforcement persists; wait for a Tessera version
-  for your HA version, update, then set `enforce` **again explicitly**.
+- `version` → wait for Tessera support for your HA line. Check the panel status after updating.
 - `d9` → see [The D9 gate](#the-d9-gate).
+- `policy_missing` → import a backed-up policy or explicitly choose `off`.
 - otherwise → see [Fallback reasons](#fallback-reasons).
 
 ### "Configure" shows no mode menu / opens the panel
@@ -518,15 +605,15 @@ action.
 Check in order:
 
 1. Is the user an **admin/owner**? Then the **bypass** applies — they are never restricted.
-2. Is the mode really `enforce`? (`tessera.preflight` → `mode`).
+2. Does the account belong to `system-read-only`, or does the panel show a state other than `enforced`?
 3. Does the user have a **membership**? (without a role: default = allow-nothing).
 4. Registry and user changes recompile by themselves (debounced, about 2 s). After editing
    the Tessera model outside the panel/options flow, run `tessera.recompile`.
 
 ### Changes have no effect
 
-In `monitor` Tessera **writes nothing** — changes are visible in the panel/preview but not enforced.
-For real effect: `enforce`.
+In `monitor`, model changes appear in the preview. Check the effective state and reason in the
+panel. In `stale`, earlier permissions may still be in effect.
 
 ### A label grant covers more (or fewer) entities than expected
 
@@ -547,9 +634,9 @@ until the version guard catches up. See [the version guard](#the-version-guard-a
 Yes — enforcement sits in HA core (`check_entity`) and is network-path-agnostic.
 
 **How do I set it up with Authentik/OIDC users?**
-Residents sign in via OIDC and then exist as HA users. Map them by `user_id` (`by_user`) — floor/area
-roles live entirely in Tessera; Authentik needs no groups for that. **Important:** do **not** put
-residents in the Authentik `admins` group, or the HA admin bypass kicks in.
+Set up OIDC sign-in and the users in Home Assistant. You can assign their roles manually by
+`user_id` (`by_user`) or use the Authentik role sync described above. Keep residents out of
+any Authentik group that gives them native Home Assistant admin access.
 
 **Can I grant individual entities instead of whole areas?**
 Yes, additively via `entity_overrides` (through `tessera.import`).
@@ -566,15 +653,29 @@ No. Tessera works **purely locally** (HA auth store + its own store), no cloud, 
 ## Uninstall & restore
 
 > [!CAUTION]
-> **Disarm first, then remove.** Set the mode to `off` or `monitor` **while Tessera is still running** —
-> then Tessera restores the pre-install state of the auth store (removes the `tessera:*` groups and
-> rebinds the users). Removing the integration while in `enforce` also restores on unload; a clean mode
-> switch beforehand is still the most reliable path.
+> **Set `off` before disabling or removing Tessera.** Check that Tessera has confirmed the restore.
 
-1. **Tessera → Configure → Set mode → `monitor`** (or `off`).
-2. Verify the restrictions are gone (non-admin test account).
-3. Remove the integration under **Devices & Services**, then delete it in **HACS**.
-4. **Restart Home Assistant.**
+1. Choose **Tessera → Configure → Set mode → `off`** while Tessera is running.
+2. Wait for the panel to confirm `off`. If asked to restart Home Assistant, restart and check
+   the status again. Verify the expected access with a non-admin account.
+3. Disable or remove Tessera under **Devices & Services**. To uninstall, then remove it from HACS
+   and restart Home Assistant.
+
+Reloading leaves applied permissions in place. Disabling a loaded integration makes Tessera try to
+switch to `monitor` and restore access. Removal makes Tessera try to restore access and switch to
+`off`. If Tessera fails to load, it cannot restore permissions when disabled. Set `off` first while
+the integration is running.
+
+**Restore by hand.** Sign in as an owner or administrator. Open **Settings → People → Users**
+and edit each affected account. Select the intended Home Assistant group and save. Before taking
+away admin rights, check that another active administrator or owner account is available. Verify
+access by signing in with the affected account. If Tessera is running, choose `off` first so
+`enforce` does not overwrite your manual change. If removal leaves a restore pending,
+reinstalling Tessera can continue it. After a restore on an unvalidated HA line, check
+permissions in Home Assistant after the next restart. You can then ignore the notice.
+
+Install an older Tessera version only after `off` is confirmed. Wait for any pending change or
+restore to finish.
 
 ---
 

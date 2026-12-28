@@ -4,29 +4,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+from unittest.mock import AsyncMock
 
 import custom_components.tessera as tessera_init
 import pytest
+from custom_components.tessera import controller
 from custom_components.tessera.auth_adapter import (
     SUPPORTED_HA_AUTH_FEATURE,
     SUPPORTED_HA_AUTH_FEATURES,
     SUPPORTED_HA_AUTH_VERSION,
-    AllowOnlyPolicyViolation,
-    AuthPolicyStoreAdapter,
-    AuthRecoverySnapshot,
-    IncompleteSuperset,
     LockoutRisk,
     PermissionProbeAdapter,
-    RecoveryController,
-    UnsafeAuthTarget,
     UnsupportedAuthVersion,
-    UserBindingAdapter,
-    UserGroupSnapshot,
     _assert_owner_or_admin_survives_in,
     _assert_supported_auth_version,
 )
 from custom_components.tessera.const import DOMAIN
+from custom_components.tessera.schema import default_policy_data
 from custom_components.tessera.state import default_state_data
+from custom_components.tessera.write_plan import NativeState, UserView
+from homeassistant.core import CoreState
 
 
 def test_version_guard_is_pinned_to_the_supported_feature_line() -> None:
@@ -67,67 +64,6 @@ def test_newest_validated_version_is_inside_the_validated_set() -> None:
     assert SUPPORTED_HA_AUTH_FEATURE in SUPPORTED_HA_AUTH_FEATURES
 
 
-@dataclass
-class FakeGroup:
-    """Mutable auth group test double."""
-
-    id: str
-    name: str
-    policy: dict[str, Any]
-    system_generated: bool = False
-
-
-class FakeInnerStore:
-    """Private HA storage helper test double."""
-
-    def __init__(self) -> None:
-        """Initialize save calls."""
-        self.saved_payloads: list[dict[str, Any]] = []
-
-    async def async_save(self, data: dict[str, Any]) -> None:
-        """Record one auth-store save."""
-        self.saved_payloads.append(data)
-
-
-class FakeAuthStore:
-    """Private auth store test double with mutable groups."""
-
-    def __init__(self) -> None:
-        """Initialize fake group storage."""
-        self._groups: dict[str, FakeGroup] = {}
-        self._store = FakeInnerStore()
-        self.get_groups_calls = 0
-
-    async def async_get_groups(self) -> list[FakeGroup]:
-        """Return all fake groups."""
-        self.get_groups_calls += 1
-        return list(self._groups.values())
-
-    def _data_to_save(self) -> dict[str, Any]:
-        """Return a secret-free fake auth-store payload."""
-        return {"groups": sorted(self._groups)}
-
-
-class FakeAuth:
-    """Home Assistant auth test double."""
-
-    def __init__(self) -> None:
-        """Initialize fake auth state."""
-        self._store = FakeAuthStore()
-        self.update_calls: list[tuple[FakeUser, list[str]]] = []
-        self.users: list[FakeUser] = []
-
-    async def async_update_user(self, user: FakeUser, **kwargs: Any) -> None:
-        """Record a public HA user update."""
-        group_ids = list(kwargs["group_ids"])
-        self.update_calls.append((user, group_ids))
-        user.group_ids = group_ids
-
-    async def async_get_users(self) -> list[FakeUser]:
-        """Return fake users."""
-        return self.users
-
-
 class FakeBus:
     """Event bus double recording listeners (auto-recompile wiring)."""
 
@@ -135,25 +71,14 @@ class FakeBus:
         """Initialize the listener list."""
         self.listeners: list[tuple[str, Any]] = []
 
-    def async_listen(self, event_type: str, listener: Any) -> Any:
+    def async_listen(self, event_type: str, listener: Any, **_kwargs: Any) -> Any:
         """Record a listener and return its remover."""
         self.listeners.append((event_type, listener))
         return lambda: self.listeners.remove((event_type, listener))
 
 
-class FakeHass:
-    """Home Assistant test double carrying fake auth and domain data."""
-
-    def __init__(self) -> None:
-        """Initialize fake HA state."""
-        self.bus = FakeBus()
-        self.auth = FakeAuth()
-        self.data: dict[str, Any] = {}
-        self.services = FakeServices()
-
-
 class AuthTrapHass:
-    """HA test double that records and fails on native auth access."""
+    """Trap auth access outside the controlled startup read."""
 
     def __init__(self) -> None:
         """Initialize trap state."""
@@ -161,12 +86,13 @@ class AuthTrapHass:
         self.services = FakeServices()
         self.auth_access_count = 0
         self.bus = FakeBus()
+        self.state = CoreState.running
 
     @property
     def auth(self) -> object:
         """Record and fail if setup touches native auth."""
         self.auth_access_count += 1
-        raise AssertionError("hass.auth must not be touched during off/monitor setup")
+        raise AssertionError("unexpected hass.auth access outside the startup read")
 
 
 class FakeServices:
@@ -222,29 +148,6 @@ class FakeUser:
         self.invalidate_calls += 1
 
 
-class FakeConfigStore:
-    """Tessera config store fake used by fail-safe-to-off."""
-
-    def __init__(self, mode: str) -> None:
-        """Initialize stored config."""
-        self.saved: list[dict[str, Any]] = []
-        self.config = {
-            "version": 1,
-            "mode": mode,
-            "roles": {},
-            "membership": {"by_user": {}, "by_group": {}},
-        }
-
-    async def async_load_config(self) -> dict[str, Any]:
-        """Return current config."""
-        return dict(self.config)
-
-    async def async_save_config(self, data: dict[str, Any]) -> None:
-        """Record saved config."""
-        self.saved.append(data)
-        self.config = dict(data)
-
-
 @dataclass(frozen=True)
 class FakeEntry:
     """Minimal config entry test double."""
@@ -275,273 +178,30 @@ class ModeStore:
 
     async def async_load_policy(self) -> dict[str, Any]:
         """Return an empty policy for monitor-preview tests."""
-        return {}
+        return default_policy_data()
 
     async def async_load_state(self) -> dict[str, Any]:
         """Return empty recovery state."""
         return default_state_data()
 
+    async def async_load_runtime(self, *, strict_policy_read: bool = False) -> str:
+        """Return no interrupted operation."""
+        return "missing"
 
-def fake_group_factory(group_id: str, name: str, policy: dict[str, Any]) -> FakeGroup:
-    """Create a fake auth group."""
-    return FakeGroup(group_id, name, policy)
 
-
-@pytest.mark.asyncio
-async def test_policy_store_version_guard_blocks_native_group_write() -> None:
-    """Unsupported HA versions refuse group writes before touching storage."""
-    hass = FakeHass()
-    adapter = AuthPolicyStoreAdapter(
-        hass, ha_version="9999.0.0", group_factory=fake_group_factory
+@pytest.fixture
+def startup_auth_read(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Allow the required recovery inspection while exposing other auth access."""
+    read = AsyncMock(
+        return_value=NativeState(
+            {}, (UserView("member", frozenset({"system-users"}), True, False, False),)
+        )
     )
-
-    with pytest.raises(UnsupportedAuthVersion):
-        await adapter.async_set_group_policy(
-            "tessera:viewer", "Viewer", {"entities": {"entity_ids": {}}}
-        )
-
-    assert hass.auth._store._groups == {}
-    assert hass.auth._store._store.saved_payloads == []
-
-
-@pytest.mark.asyncio
-async def test_policy_store_writes_only_tessera_namespaced_groups() -> None:
-    """Policy writes are persisted only for Tessera-managed group ids."""
-    hass = FakeHass()
-    adapter = AuthPolicyStoreAdapter(
-        hass, ha_version="2026.7.0", group_factory=fake_group_factory
+    monkeypatch.setattr(
+        controller, "_homeassistant_version", lambda: SUPPORTED_HA_AUTH_VERSION
     )
-
-    await adapter.async_set_group_policy(
-        "tessera:viewer", "Viewer", {"entities": {"entity_ids": {"light.a": {}}}}
-    )
-
-    group = hass.auth._store._groups["tessera:viewer"]
-    assert group.name == "Viewer"
-    assert await adapter.async_get_group_policy("tessera:viewer") == {
-        "entities": {"entity_ids": {"light.a": {}}}
-    }
-    assert hass.auth._store._store.saved_payloads == [{"groups": ["tessera:viewer"]}]
-
-    with pytest.raises(UnsafeAuthTarget):
-        await adapter.async_remove_group("system-users")
-
-
-@pytest.mark.asyncio
-async def test_policy_store_lists_only_tessera_groups_for_restore() -> None:
-    """Restore group enumeration exposes only Tessera-managed groups."""
-    hass = FakeHass()
-    hass.auth._store._groups = {
-        "system-admin": FakeGroup(
-            "system-admin", "Admin", {"entities": {"entity_ids": {}}}
-        ),
-        "tessera:admin": FakeGroup(
-            "tessera:admin", "Admin", {"entities": {"entity_ids": {}}}
-        ),
-        "tessera:viewer": FakeGroup(
-            "tessera:viewer", "Viewer", {"entities": {"entity_ids": {}}}
-        ),
-    }
-    adapter = AuthPolicyStoreAdapter(
-        hass, ha_version="2026.7.0", group_factory=fake_group_factory
-    )
-
-    assert await adapter.async_list_tessera_group_ids() == [
-        "tessera:admin",
-        "tessera:viewer",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_policy_store_rejects_non_allow_only_policy_shapes() -> None:
-    """Native policies are fail-closed to Tessera's entity allow-list shape."""
-    hass = FakeHass()
-    adapter = AuthPolicyStoreAdapter(
-        hass, ha_version="2026.7.0", group_factory=fake_group_factory
-    )
-
-    with pytest.raises(AllowOnlyPolicyViolation):
-        await adapter.async_set_group_policy(
-            "tessera:viewer", "Viewer", {"entities": True}
-        )
-    with pytest.raises(AllowOnlyPolicyViolation):
-        await adapter.async_set_group_policy(
-            "tessera:viewer",
-            "Viewer",
-            {"entities": {"entity_ids": {"light.a": True}}},
-        )
-    with pytest.raises(AllowOnlyPolicyViolation):
-        await adapter.async_set_group_policy(
-            "tessera:viewer",
-            "Viewer",
-            {"entities": {"entity_ids": {}}, "domains": {"light": True}},
-        )
-
-    assert hass.auth._store._groups == {}
-    assert hass.auth._store._store.saved_payloads == []
-
-
-@pytest.mark.asyncio
-async def test_user_binding_writes_full_superset_and_invalidates_cache() -> None:
-    """User binding uses HA's public REPLACE API with the full superset."""
-    hass = FakeHass()
-    user = FakeUser("user-1", [])
-    adapter = UserBindingAdapter(hass, ha_version="2026.7.0")
-
-    await adapter.async_bind_full_superset(
-        user,
-        ["tessera:viewer", "system-read-only"],
-        expected_tessera_group_ids=["tessera:viewer"],
-    )
-
-    assert hass.auth.update_calls == [(user, ["system-read-only", "tessera:viewer"])]
-    assert user.group_ids == ["system-read-only", "tessera:viewer"]
-    assert user.invalidate_calls == 1
-
-
-@pytest.mark.asyncio
-async def test_user_binding_rejects_delta_and_forbidden_groups() -> None:
-    """User binding fails closed for deltas and allow-all groups."""
-    hass = FakeHass()
-    user = FakeUser("user-1", ["tessera:old"])
-    adapter = UserBindingAdapter(hass, ha_version="2026.7.0")
-
-    with pytest.raises(TypeError):
-        await adapter.async_bind_full_superset(user, ["tessera:viewer"])  # type: ignore[call-arg]
-    with pytest.raises(IncompleteSuperset):
-        await adapter.async_bind_full_superset(
-            user,
-            ["tessera:viewer"],
-            expected_tessera_group_ids=[],
-        )
-    with pytest.raises(IncompleteSuperset):
-        await adapter.async_bind_full_superset(
-            user,
-            ["tessera:viewer"],
-            expected_tessera_group_ids=["tessera:viewer", "tessera:operator"],
-        )
-    with pytest.raises(UnsafeAuthTarget):
-        await adapter.async_bind_full_superset(
-            user,
-            ["system-users", "tessera:viewer"],
-            expected_tessera_group_ids=["tessera:viewer"],
-        )
-    with pytest.raises(UnsafeAuthTarget):
-        await adapter.async_bind_full_superset(
-            user,
-            ["custom-group", "tessera:viewer"],
-            expected_tessera_group_ids=["tessera:viewer"],
-        )
-
-    assert hass.auth.update_calls == []
-
-
-@pytest.mark.asyncio
-async def test_user_binding_allows_admin_role_promotion() -> None:
-    """Forward binding accepts system-admin for a non-admin user (the `change` tier).
-
-    Admin assignment is governed by the PLAN (`_has_admin_role`), not the choke
-    point: the structural binding validator has no role context and must not
-    second-guess a legitimate is_admin-role promotion. Regression: an earlier
-    choke-point promotion guard blocked exactly this and silently broke enforce
-    for every admin-role assignment (caught by the verification panel).
-    """
-    hass = FakeHass()
-    user = FakeUser("user-1", ["system-read-only", "tessera:viewer"])
-    adapter = UserBindingAdapter(hass, ha_version="2026.7.0")
-
-    await adapter.async_bind_full_superset(
-        user,
-        ["system-admin", "system-read-only", "tessera:viewer"],
-        expected_tessera_group_ids=["tessera:viewer"],
-    )
-
-    assert hass.auth.update_calls == [
-        (user, ["system-admin", "system-read-only", "tessera:viewer"])
-    ]
-
-
-@pytest.mark.asyncio
-async def test_user_binding_restore_exact_can_drop_tessera_groups() -> None:
-    """Restore exact binding may return a user to pre-install system groups."""
-    hass = FakeHass()
-    user = FakeUser("user-1", ["system-read-only", "tessera:viewer"])
-    adapter = UserBindingAdapter(hass, ha_version="2026.7.0")
-
-    await adapter.async_restore_exact_groups(user, ["system-read-only"])
-
-    assert hass.auth.update_calls == [(user, ["system-read-only"])]
-    assert user.group_ids == ["system-read-only"]
-
-
-@pytest.mark.asyncio
-async def test_system_generated_targets_are_rejected() -> None:
-    """System-generated groups and users are never managed by Tessera."""
-    hass = FakeHass()
-    policy = AuthPolicyStoreAdapter(
-        hass, ha_version="2026.7.0", group_factory=fake_group_factory
-    )
-    hass.auth._store._groups["tessera:generated"] = FakeGroup(
-        "tessera:generated",
-        "Generated",
-        {"entities": {"entity_ids": {}}},
-        system_generated=True,
-    )
-
-    with pytest.raises(UnsafeAuthTarget):
-        await policy.async_set_group_policy(
-            "tessera:generated", "Generated", {"entities": {"entity_ids": {}}}
-        )
-    with pytest.raises(UnsafeAuthTarget):
-        await policy.async_remove_group("tessera:generated")
-    with pytest.raises(UnsafeAuthTarget):
-        await UserBindingAdapter(hass, ha_version="2026.7.0").async_bind_full_superset(
-            FakeUser("generated-user", ["tessera:viewer"], system_generated=True),
-            ["tessera:viewer"],
-            expected_tessera_group_ids=["tessera:viewer"],
-        )
-
-    assert hass.auth.update_calls == []
-    assert hass.auth._store._store.saved_payloads == []
-
-
-@pytest.mark.asyncio
-async def test_user_binding_version_guard_has_zero_write_calls() -> None:
-    """Unsupported versions refuse user binding before async_update_user."""
-    hass = FakeHass()
-    user = FakeUser("user-1", ["tessera:old"])
-    adapter = UserBindingAdapter(hass, ha_version="9999.0.0")
-
-    with pytest.raises(UnsupportedAuthVersion):
-        await adapter.async_bind_full_superset(
-            user,
-            ["tessera:viewer"],
-            expected_tessera_group_ids=["tessera:viewer"],
-        )
-
-    assert hass.auth.update_calls == []
-
-
-@pytest.mark.asyncio
-async def test_user_binding_refuses_owner_and_admin_demotion() -> None:
-    """Owner/admin users are protected from unsafe binding changes."""
-    hass = FakeHass()
-    adapter = UserBindingAdapter(hass, ha_version="2026.7.0")
-
-    with pytest.raises(LockoutRisk):
-        await adapter.async_bind_full_superset(
-            FakeUser("owner", ["system-admin"], is_owner=True),
-            ["system-admin", "tessera:admin"],
-            expected_tessera_group_ids=["tessera:admin"],
-        )
-    with pytest.raises(LockoutRisk):
-        await adapter.async_bind_full_superset(
-            FakeUser("admin", ["system-admin", "tessera:admin"]),
-            ["tessera:admin"],
-            expected_tessera_group_ids=["tessera:admin"],
-        )
-
-    assert hass.auth.update_calls == []
+    monkeypatch.setattr(controller.NativeWriter, "read", read)
+    return read
 
 
 def test_permission_probe_uses_user_check_entity() -> None:
@@ -606,165 +266,11 @@ def test_owner_or_admin_survives_helper_empty_users_uses_message() -> None:
 
 
 @pytest.mark.asyncio
-async def test_recovery_snapshot_restore_and_no_admin_lockout() -> None:
-    """Recovery snapshots and restores namespace-guarded managed users."""
-    hass = FakeHass()
-    managed = FakeUser("managed", ["system-read-only", "tessera:viewer"])
-    admin = FakeUser("admin", ["system-admin"])
-    hass.auth.users = [managed, admin]
-    binding = UserBindingAdapter(hass, ha_version="2026.7.0")
-    recovery = RecoveryController(hass, binding)
-
-    snapshot = await recovery.async_snapshot()
-    pre_install_snapshot = await recovery.async_snapshot(
-        [FakeUser("fresh", ["system-read-only"])], include_without_tessera=True
-    )
-    managed.group_ids = ["system-read-only"]
-    result = await recovery.async_restore(snapshot, {"managed": managed})
-
-    assert result.restored_user_ids == ("managed",)
-    assert pre_install_snapshot == AuthRecoverySnapshot(
-        users=(UserGroupSnapshot("fresh", ("system-read-only",)),)
-    )
-    assert managed.group_ids == ["system-read-only", "tessera:viewer"]
-    assert await recovery.async_has_owner_or_admin() is True
-    await recovery.async_assert_no_admin_lockout()
-
-
-@pytest.mark.asyncio
-async def test_recovery_snapshot_skips_unmanaged_users() -> None:
-    """Pre-install snapshot skips owner/system-generated users without raising.
-
-    Regression: real HA always has system-generated users; snapshotting them
-    raised UnsafeAuthTarget and blocked enforce (caught by the ha-tessera-dev E2E).
-    """
-    hass = FakeHass()
-    recovery = RecoveryController(hass, UserBindingAdapter(hass, ha_version="2026.7.0"))
-
-    snapshot = await recovery.async_snapshot(
-        [
-            FakeUser("managed", ["system-read-only"]),
-            FakeUser("owner", ["system-admin"], is_owner=True),
-            FakeUser("sysgen", ["system-users"], system_generated=True),
-        ],
-        include_without_tessera=True,
-    )
-
-    assert snapshot == AuthRecoverySnapshot(
-        users=(UserGroupSnapshot("managed", ("system-read-only",)),)
-    )
-
-
-@pytest.mark.asyncio
-async def test_recovery_snapshot_captures_system_users_member_verbatim() -> None:
-    """Pre-install snapshot records a normal user's ``system-users`` group verbatim.
-
-    Regression (CRITICAL): every normal non-admin HA user carries ``system-users``
-    (the allow-all group). The capture path used to validate it as a write target
-    and raised UnsafeAuthTarget on the first such user, silently fail-safing enforce
-    to monitor on every real install. The ha-tessera-dev E2E missed this because its
-    test user had empty group_ids.
-    """
-    hass = FakeHass()
-    recovery = RecoveryController(hass, UserBindingAdapter(hass, ha_version="2026.7.0"))
-
-    snapshot = await recovery.async_snapshot(
-        [FakeUser("normal", ["system-users"])],
-        include_without_tessera=True,
-    )
-
-    assert snapshot == AuthRecoverySnapshot(
-        users=(UserGroupSnapshot("normal", ("system-users",)),)
-    )
-
-
-@pytest.mark.asyncio
-async def test_user_binding_restore_exact_allows_system_users() -> None:
-    """Pre-install restore writes the captured original back, incl. ``system-users``."""
-    hass = FakeHass()
-    user = FakeUser("user-1", ["tessera:viewer"])
-    adapter = UserBindingAdapter(hass, ha_version="2026.7.0")
-
-    await adapter.async_restore_exact_groups(user, ["system-users"])
-
-    assert hass.auth.update_calls == [(user, ["system-users"])]
-    assert user.group_ids == ["system-users"]
-
-
-@pytest.mark.asyncio
-async def test_recovery_restore_rejects_unsafe_groups_and_admin_demotion() -> None:
-    """Recovery restore keeps namespace and no-lockout guards fail-closed."""
-    hass = FakeHass()
-    recovery = RecoveryController(hass, UserBindingAdapter(hass, ha_version="2026.7.0"))
-
-    with pytest.raises(UnsafeAuthTarget):
-        await recovery.async_restore(
-            AuthRecoverySnapshot(
-                users=(
-                    UserGroupSnapshot("managed", ("system-users", "tessera:viewer")),
-                )
-            ),
-            {"managed": FakeUser("managed", ["tessera:viewer"])},
-        )
-    with pytest.raises(UnsafeAuthTarget):
-        await recovery.async_restore(
-            AuthRecoverySnapshot(
-                users=(
-                    UserGroupSnapshot("managed", ("foreign-group", "tessera:viewer")),
-                )
-            ),
-            {"managed": FakeUser("managed", ["tessera:viewer"])},
-        )
-    with pytest.raises(LockoutRisk):
-        await recovery.async_restore(
-            AuthRecoverySnapshot(
-                users=(UserGroupSnapshot("admin", ("tessera:admin",)),)
-            ),
-            {"admin": FakeUser("admin", ["system-admin", "tessera:admin"])},
-        )
-
-    assert hass.auth.update_calls == []
-
-
-@pytest.mark.asyncio
-async def test_recovery_detects_lockout_and_can_fail_safe_to_off() -> None:
-    """Recovery fails closed on lockout and can persist mode off."""
-    hass = FakeHass()
-    hass.auth.users = [FakeUser("managed", ["tessera:viewer"])]
-    recovery = RecoveryController(hass, UserBindingAdapter(hass, ha_version="2026.7.0"))
-    store = FakeConfigStore("enforce")
-
-    with pytest.raises(LockoutRisk):
-        await recovery.async_assert_no_admin_lockout()
-
-    assert await recovery.async_fail_safe_to_off(store) == {
-        "version": 1,
-        "mode": "off",
-        "roles": {},
-        "membership": {"by_user": {}, "by_group": {}},
-    }
-    assert store.saved[-1]["mode"] == "off"
-    assert hass.auth.update_calls == []
-
-
-@pytest.mark.asyncio
-async def test_recovery_treats_falsey_active_flag_as_inactive() -> None:
-    """Falsey non-bool active flags are not owner/admin recovery survivors."""
-    hass = FakeHass()
-    hass.auth.users = [FakeUser("admin", ["system-admin"], is_active=0)]
-    recovery = RecoveryController(hass, UserBindingAdapter(hass, ha_version="2026.7.0"))
-
-    assert await recovery.async_has_owner_or_admin() is False
-    with pytest.raises(LockoutRisk):
-        await recovery.async_assert_no_admin_lockout()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["off", "monitor"])
-async def test_setup_entry_modes_do_not_touch_native_auth(
-    monkeypatch: pytest.MonkeyPatch, mode: str
+async def test_setup_entry_modes_only_inspect_native_auth(
+    monkeypatch: pytest.MonkeyPatch, mode: str, startup_auth_read: AsyncMock
 ) -> None:
-    """Setup in off/monitor never touches hass.auth (adapters are enforce-only)."""
+    """Off and monitor inspect the recovery state without applying auth changes."""
     hass = AuthTrapHass()
 
     async def fake_compile_current(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
@@ -772,12 +278,12 @@ async def test_setup_entry_modes_do_not_touch_native_auth(
 
     monkeypatch.setattr(tessera_init, "TesseraStore", lambda _hass: ModeStore(mode))
     monkeypatch.setattr(
-        tessera_init.AreaEntityResolver, "from_hass", lambda _hass: object()
+        controller.AreaEntityResolver, "from_hass", lambda _hass: object()
     )
-    monkeypatch.setattr(tessera_init, "compile_current", fake_compile_current)
-    monkeypatch.setattr(tessera_init, "lint_current_preview", lambda *_args: None)
+    monkeypatch.setattr(controller, "compile_current", fake_compile_current)
+    monkeypatch.setattr(controller, "lint_current_preview", lambda *_args: None)
     monkeypatch.setattr(
-        tessera_init,
+        controller,
         "log_monitor_preview",
         lambda compiled, *, mode, lint_report: {
             "compiled": compiled,
@@ -787,26 +293,30 @@ async def test_setup_entry_modes_do_not_touch_native_auth(
     )
 
     assert await tessera_init.async_setup_entry(hass, FakeEntry("entry-1")) is True
+    startup_auth_read.assert_awaited_once()
     assert hass.auth_access_count == 0
-    assert DOMAIN in hass.data
+    assert hass.data[DOMAIN]["entry-1"]["status"]["effective"] == mode
 
 
 @pytest.mark.asyncio
 async def test_auth_trap_records_swallowed_auth_access(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, startup_auth_read: AsyncMock
 ) -> None:
     """Prove the off/monitor boundary guard catches swallowed hass.auth access."""
     hass = AuthTrapHass()
+    monkeypatch.setattr(controller, "async_call_later", lambda *_args: lambda: None)
 
     monkeypatch.setattr(
-        tessera_init.AreaEntityResolver,
+        controller.AreaEntityResolver,
         "from_hass",
         lambda leaking_hass: leaking_hass.auth,
     )
 
     entry_data: dict[str, Any] = {"store": ModeStore("monitor")}
-    await tessera_init._compile_for_mode_safely(hass, "entry-1", entry_data)
+    status = await tessera_init._compile_for_mode_safely(hass, "entry-1", entry_data)
 
+    startup_auth_read.assert_awaited_once()
     assert hass.auth_access_count == 1
+    assert status["effective"] == "unknown"
     assert "compiled" not in entry_data
     assert "preview" not in entry_data

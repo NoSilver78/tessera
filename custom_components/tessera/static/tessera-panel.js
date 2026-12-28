@@ -35,11 +35,56 @@ class TesseraMatrixPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._hass = undefined;
     this._data = undefined;
+    this._statusStrings = {};
     this._error = "";
     this._pending = "";
     this._loading = false;
     this._expanded = new Set();
     this._board = "areas";
+  }
+
+  connectedCallback() {
+    this._statusTimer = setInterval(() => this._refreshStatus(), 30000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._statusTimer);
+    this._statusTimer = undefined;
+  }
+
+  async _refreshStatus() {
+    if (!this._data || this._loading || this._pending || this._polling ||
+        document.visibilityState === "hidden" || this.getClientRects().length === 0) {
+      return;
+    }
+    const current = this._data;
+    const connection = this._hass?.connection;
+    const timer = this._statusTimer;
+    if (!connection) {
+      return;
+    }
+    this._polling = true;
+    try {
+      const updated = await connection.sendMessagePromise({ type: "tessera/matrix/get" });
+      if (!this.isConnected || timer !== this._statusTimer || this._data !== current ||
+          this._loading || this._pending || this._hass?.connection !== connection) {
+        return;
+      }
+      const previousStatus = this._statusTemplate();
+      current.status = updated.status;
+      current.directory = updated.directory;
+      current.admin_unclear_users = updated.admin_unclear_users;
+      current.users_without_group = updated.users_without_group;
+      const status = this.shadowRoot.getElementById("matrix-status");
+      const nextStatus = this._statusTemplate();
+      if (status && nextStatus !== previousStatus) {
+        status.innerHTML = nextStatus;
+      }
+    } catch {
+      // A periodic read can fail during HA reconnect. Keep the last status.
+    } finally {
+      this._polling = false;
+    }
   }
 
   set hass(hass) {
@@ -58,9 +103,20 @@ class TesseraMatrixPanel extends HTMLElement {
     this._error = "";
     this._render();
     try {
-      this._data = await this._hass.connection.sendMessagePromise({
-        type: "tessera/matrix/get",
-      });
+      const { connection, locale, language } = this._hass;
+      const [data, translations] = await Promise.all([
+        connection.sendMessagePromise({ type: "tessera/matrix/get" }),
+        connection.sendMessagePromise({
+          type: "frontend/get_translations",
+          category: "selector",
+          integration: ["tessera"],
+          language: locale?.language || language || "en",
+        }).catch(() => undefined),
+      ]);
+      this._data = data;
+      if (translations) {
+        this._statusStrings = translations.resources || {};
+      }
     } catch (err) {
       this._error = this._messageFromError(err);
     } finally {
@@ -306,6 +362,9 @@ class TesseraMatrixPanel extends HTMLElement {
           font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em;
         }
         .metric strong { display: block; margin-top: 4px; font-size: 22px; font-weight: 500; }
+        .matrix-status { padding: 12px 24px; color: var(--primary-text-color); }
+        .matrix-status[role="alert"] { color: var(--primary-text-color); background: var(--secondary-background-color); }
+        .suspended { color: var(--secondary-text-color); font-weight: 500; }
         .matrix-wrap { overflow: auto; }
         table { width: 100%; border-collapse: collapse; min-width: 640px; }
         th, td {
@@ -415,6 +474,7 @@ class TesseraMatrixPanel extends HTMLElement {
         ${this._error ? `<div class="error">${this._escape(this._error)}</div>` : ""}
         ${roles.length ? this._legendTemplate() : ""}
         ${this._previewTemplate(preview)}
+        <div id="matrix-status">${this._statusTemplate()}</div>
         ${this._board === "labels" ? this._labelBoard(roles) : this._matrixTemplate(roles)}
       </div>
     `;
@@ -456,6 +516,84 @@ class TesseraMatrixPanel extends HTMLElement {
         }
       });
     });
+  }
+
+  _statusText(section, code, fallback = "") {
+    const key = code.replaceAll("-", "-h").replaceAll(":", "-c");
+    return this._statusStrings[`component.tessera.selector.status_${section}.options.${key}`] || fallback;
+  }
+
+  _directoryTemplate() {
+    const directory = this._data?.directory;
+    if (!directory || (!directory.enabled && directory.state === "off" &&
+        !directory.waiting && !directory.managed_users)) {
+      return "";
+    }
+    const text = (key, fallback = "") =>
+      this._statusStrings[`component.tessera.selector.directory_status.options.${key}`] || fallback;
+    const explain = (code) => code
+      ? this._statusStrings[`component.tessera.selector.directory_preview.options.reason_${code}`] ||
+        this._statusText("reason", code, text("unknown", "Check Tessera options or Repairs."))
+      : "";
+    const lastSuccess = Date.parse(directory.last_success);
+    const language = this._hass?.locale?.language || this._hass?.language || "en";
+    const parts = [
+      text(directory.state, "Check directory synchronization in Tessera options."),
+      explain(directory.reason),
+      directory.waiting !== directory.reason ? explain(directory.waiting) : "",
+      Number.isFinite(lastSuccess)
+        ? text("last_success", "Last successful sync: {time}.").replace(
+          "{time}", new Date(lastSuccess).toLocaleString(language))
+        : "",
+      text("managed_users", "Accounts with managed roles: {count}.").replace(
+        "{count}", directory.managed_users),
+    ];
+    return `<div>${this._escape(parts.filter(Boolean).join(" "))}</div>`;
+  }
+
+  _statusTemplate() {
+    const status = this._data?.status;
+    if (!status) {
+      return "";
+    }
+    const admins = this._data.admin_unclear_users || [];
+    const ungrouped = this._data.users_without_group || [];
+    const wanted = status.desired_mode === "enforce" ? "enforced" : status.desired_mode;
+    const directory = this._data.directory;
+    const alert = status.effective !== wanted || status.reason ||
+      status.suspended || status.global_read_users || admins.length || ungrouped.length ||
+      directory?.waiting || ["error", "provenance_lost", "saved_not_applied"].includes(directory?.state);
+    const reason = status.reason
+      ? [this._statusText("reason", status.reason), `(${status.reason})`].filter(Boolean).join(" ")
+      : "";
+    const parts = [
+      `${this._statusText("panel", "desired_mode", "Requested mode")}: ${this._statusText("mode", status.desired_mode, status.desired_mode)}`,
+      `${this._statusText("panel", "effective", "Current state")}: ${this._statusText("effective", status.effective, status.effective)}`,
+      status.effective === "stale"
+        ? this._statusText("panel", "stale", "Revoked access and new accounts are still pending.")
+        : "",
+      reason,
+      `${this._statusText("panel", "suspended", "Suspended grants")}: ${status.suspended}`,
+      status.global_read_users > 0
+        ? `${this._statusText("panel", "global_read_users", "Accounts with global read access")}: ${status.global_read_users}`
+        : "",
+      admins.length
+        ? `${this._statusText("panel", "admin_unclear", "Check admin access for")}: ${admins.map(({ name }) => name).join(", ")}`
+        : "",
+      ungrouped.length
+        ? `${this._statusText("panel", "users_without_group", "Check accounts without a group")}: ${ungrouped.map(({ name }) => name).join(", ")}`
+        : "",
+    ];
+    return `<div class="matrix-status" role="${alert ? "alert" : "status"}">${this._escape(
+      parts.filter(Boolean).join(" · "),
+    )}${this._directoryTemplate()}</div>`;
+  }
+
+  _suspendedBadge(kind, id) {
+    if (!this._data?.suspended?.[kind]?.includes(id)) {
+      return "";
+    }
+    return ` <span class="suspended">${this._escape(this._statusText("panel", "suspended_row", "Suspended"))}</span>`;
   }
 
   _legendTemplate() {
@@ -568,7 +706,7 @@ class TesseraMatrixPanel extends HTMLElement {
     return `
       <tr class="floorrow">
         <td>
-          <span class="fname"><span class="fmark"></span>${this._escape(floor.name)}
+          <span class="fname"><span class="fmark"></span>${this._escape(floor.name)}${this._suspendedBadge("floor", floor.id)}
             <span class="fmeta">${meta}</span></span>
         </td>
         ${cells}
@@ -615,7 +753,7 @@ class TesseraMatrixPanel extends HTMLElement {
         <button type="button" class="chev" data-expand="${this._escape(area.id)}"
           aria-label="Toggle entities" aria-expanded="${expanded ? "true" : "false"}">
           ${expanded ? "▾" : "▸"}
-        </button>${this._escape(area.name)}${rowDouble ? '<span class="doppelt">doppelt</span>' : ""}
+        </button>${this._escape(area.name)}${this._suspendedBadge("area", area.id)}${rowDouble ? '<span class="doppelt">doppelt</span>' : ""}
       </td>`;
     const rows = [`<tr>${nameCell}${cells}</tr>`];
     if (expanded) {
@@ -629,7 +767,7 @@ class TesseraMatrixPanel extends HTMLElement {
     const colspan = 1 + roleCount * 2;
     const boxes = ids.length
       ? ids
-          .map((id) => `<span class="ebox">${this._escape(this._entityName(id))}</span>`)
+          .map((id) => `<span class="ebox">${this._escape(this._entityName(id))}${this._suspendedBadge("entity", id)}</span>`)
           .join("")
       : '<span class="ebox">— keine Entities —</span>';
     return `
@@ -753,7 +891,7 @@ class TesseraMatrixPanel extends HTMLElement {
         <button type="button" class="chev" data-expand="${this._escape(key)}"
           aria-label="Toggle entities" aria-expanded="${expanded ? "true" : "false"}">
           ${expanded ? "▾" : "▸"}
-        </button><span class="ldot" style="background: ${this._labelDot(label.color)}"></span>${icon}${this._escape(label.name)}
+        </button><span class="ldot" style="background: ${this._labelDot(label.color)}"></span>${icon}${this._escape(label.name)}${this._suspendedBadge("label", label.id)}
         <span class="fmeta">· ${ids.length} ${ids.length === 1 ? "Entität" : "Entitäten"}</span>
       </td>`;
     const rows = [`<tr>${nameCell}${cells}</tr>`];
@@ -768,7 +906,7 @@ class TesseraMatrixPanel extends HTMLElement {
     const colspan = 1 + roleCount;
     const boxes = ids.length
       ? ids
-          .map((id) => `<span class="ebox">${this._escape(this._entityName(id))}</span>`)
+          .map((id) => `<span class="ebox">${this._escape(this._entityName(id))}${this._suspendedBadge("entity", id)}</span>`)
           .join("")
       : '<span class="ebox">— keine Entitäten —</span>';
     return `

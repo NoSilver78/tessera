@@ -13,20 +13,16 @@ from homeassistant.helpers import floor_registry as fr
 from homeassistant.helpers import label_registry as lr
 
 from ._vol import vol
-from .config_flow import (
-    add_area_grant,
-    encode_grant,
-    remove_area_grant,
-    set_floor_grant,
-    set_label_grant,
-)
+from .config_flow import grant_leaf
 from .const import DOMAIN, MODE_ENFORCE
+from .controller import EntryStatus
+from .directory.sync import DirectoryStatus, directory_status
 from .linter import LintReport
 from .monitor import (
     MonitorPreview,
     compile_current,
     lint_current_preview,
-    log_monitor_preview,
+    monitor_preview,
 )
 from .resolver import AreaEntityResolver
 from .schema import (
@@ -34,8 +30,23 @@ from .schema import (
     TesseraConfigData,
     TesseraPolicyData,
     TesseraSchemaError,
+    default_policy_data,
 )
-from .store import TesseraStore, mutation_lock
+from .store import (
+    PolicyMissing,
+    TesseraStore,
+    async_load_editable_policy,
+    async_policy_missing,
+    mutation_lock,
+)
+from .targets import (
+    EffectivePolicy,
+    Kind,
+    async_load_effective_policy,
+    clear_grants_review,
+    read_markers,
+    set_cell,
+)
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -89,6 +100,13 @@ class MatrixLabel(TypedDict):
     color: str | None
 
 
+class MatrixUser(TypedDict):
+    """Home Assistant account shown to a matrix administrator."""
+
+    id: str
+    name: str
+
+
 class MatrixResponse(TypedDict):
     """Complete matrix payload returned by Tessera WebSocket commands."""
 
@@ -103,6 +121,11 @@ class MatrixResponse(TypedDict):
     entities_by_area: dict[str, list[str]]
     preview: MonitorPreview
     lint: LintReport
+    status: EntryStatus
+    directory: DirectoryStatus
+    suspended: dict[Kind, list[str]]
+    admin_unclear_users: list[MatrixUser]
+    users_without_group: list[MatrixUser]
 
 
 def async_register(hass: HomeAssistant) -> None:
@@ -155,6 +178,9 @@ async def websocket_matrix_set_grant(
             read=cast(bool, msg["read"]),
             control=cast(bool, msg["control"]),
         )
+    except PolicyMissing as err:
+        connection.send_error(msg["id"], "policy_missing", str(err))
+        return
     except TesseraSchemaError as err:
         connection.send_error(msg["id"], websocket_const.ERR_INVALID_FORMAT, str(err))
         return
@@ -190,6 +216,9 @@ async def websocket_matrix_set_floor_grant(
             read=cast(bool, msg["read"]),
             control=cast(bool, msg["control"]),
         )
+    except PolicyMissing as err:
+        connection.send_error(msg["id"], "policy_missing", str(err))
+        return
     except TesseraSchemaError as err:
         connection.send_error(msg["id"], websocket_const.ERR_INVALID_FORMAT, str(err))
         return
@@ -225,6 +254,9 @@ async def websocket_matrix_set_label_grant(
             read=cast(bool, msg["read"]),
             control=cast(bool, msg["control"]),
         )
+    except PolicyMissing as err:
+        connection.send_error(msg["id"], "policy_missing", str(err))
+        return
     except TesseraSchemaError as err:
         connection.send_error(msg["id"], websocket_const.ERR_INVALID_FORMAT, str(err))
         return
@@ -237,12 +269,11 @@ async def websocket_matrix_set_label_grant(
 
 async def async_get_matrix(hass: HomeAssistant) -> MatrixResponse:
     """Load stores and return a normalized matrix payload."""
-    entry_id, entry_data = _get_loaded_entry_data(hass)
-    store = cast(TesseraStore, entry_data["store"])
-    config = await store.async_load_config()
-    policy = await store.async_load_policy()
-    preview = await _refresh_preview(hass, entry_id, entry_data, store, config, policy)
-    return _matrix_response(hass, config, policy, preview)
+    async with mutation_lock(hass):
+        _, entry_data = _get_loaded_entry_data(hass)
+        store = cast(TesseraStore, entry_data["store"])
+        config = await store.async_load_config()
+        return await _refresh_matrix(hass, entry_data, store, config)
 
 
 async def async_set_matrix_grant(
@@ -253,51 +284,8 @@ async def async_set_matrix_grant(
     read: bool,
     control: bool,
 ) -> MatrixResponse:
-    """Persist one schema-aware grant and return the refreshed matrix payload."""
-    # Serialize the whole load->mutate->save->compile under the store mutation
-    # lock: concurrent set_grant calls (the panel fires one per toggled cell as
-    # parallel @async_response tasks) would each reload the same base policy and
-    # last-write-wins, silently dropping grants.
-    async with mutation_lock(hass):
-        entry_id, entry_data = _get_loaded_entry_data(hass)
-        store = cast(TesseraStore, entry_data["store"])
-        config = await store.async_load_config()
-        policy = await store.async_load_policy()
-
-        area_ids = {area["id"] for area in _areas(hass)}
-        if area_id not in area_ids:
-            raise LookupError(f"Unknown Tessera area: {area_id}")
-        if role_id not in config["roles"]:
-            raise LookupError(f"Unknown Tessera role: {role_id}")
-
-        if read or control:
-            policy = add_area_grant(
-                config,
-                policy,
-                area_id=area_id,
-                role_id=role_id,
-                read=read,
-                control=control,
-            )
-        else:
-            policy = remove_area_grant(policy, encode_grant(area_id, role_id))
-
-        await store.async_save_policy(policy)
-        preview = await _refresh_preview(
-            hass, entry_id, entry_data, store, config, policy
-        )
-        if config["mode"] == MODE_ENFORCE:
-            # CXR-02: in enforce a saved grant must re-apply to the native auth
-            # store, not merely refresh the read-only preview. Route through the
-            # central fail-safe mode handler (the same path the options flow uses)
-            # so the change runs the full guarded plan (lockout/D9/allow-only) and
-            # falls safe to monitor on error. This runs INSIDE the held lock and
-            # uses raw saves (fail-safe) — it must not re-acquire the lock. Late
-            # import breaks the cycle (__init__ imports this module, not reverse).
-            from . import _compile_for_mode_safely
-
-            await _compile_for_mode_safely(hass, entry_id, entry_data)
-        return _matrix_response(hass, config, policy, preview)
+    """Persist one area grant and return the refreshed matrix."""
+    return await _set_matrix_cell(hass, "area", area_id, role_id, read, control)
 
 
 async def async_set_matrix_floor_grant(
@@ -308,46 +296,8 @@ async def async_set_matrix_floor_grant(
     read: bool,
     control: bool,
 ) -> MatrixResponse:
-    """Persist one schema-aware floor grant and return the refreshed matrix.
-
-    A floor grant covers every area on the floor, so the refreshed payload
-    updates all of those areas' Floor cells at once. In enforce a saved floor
-    grant re-applies natively through the central guarded mode handler (CXR-02),
-    like a direct area grant; the write is serialized under the mutation lock.
-    """
-    async with mutation_lock(hass):
-        entry_id, entry_data = _get_loaded_entry_data(hass)
-        store = cast(TesseraStore, entry_data["store"])
-        config = await store.async_load_config()
-        policy = await store.async_load_policy()
-
-        known_floor_ids = {floor["id"] for floor in _area_floor(hass).values() if floor}
-        if floor_id not in known_floor_ids:
-            raise LookupError(f"Unknown Tessera floor: {floor_id}")
-        if role_id not in config["roles"]:
-            raise LookupError(f"Unknown Tessera role: {role_id}")
-
-        policy = set_floor_grant(
-            config,
-            policy,
-            floor_id=floor_id,
-            role_id=role_id,
-            read=read,
-            control=control,
-        )
-
-        await store.async_save_policy(policy)
-        preview = await _refresh_preview(
-            hass, entry_id, entry_data, store, config, policy
-        )
-        if config["mode"] == MODE_ENFORCE:
-            # CXR-02: enforce must re-apply the saved floor grant to native auth,
-            # not merely refresh the preview. Same guarded path as area grants;
-            # runs INSIDE the held lock with raw saves (must not re-acquire).
-            from . import _compile_for_mode_safely
-
-            await _compile_for_mode_safely(hass, entry_id, entry_data)
-        return _matrix_response(hass, config, policy, preview)
+    """Persist one floor grant and return the refreshed matrix."""
+    return await _set_matrix_cell(hass, "floor", floor_id, role_id, read, control)
 
 
 async def async_set_matrix_label_grant(
@@ -358,79 +308,89 @@ async def async_set_matrix_label_grant(
     read: bool,
     control: bool,
 ) -> MatrixResponse:
-    """Persist one schema-aware label grant and return the refreshed matrix.
+    """Persist one label grant and return the refreshed matrix."""
+    return await _set_matrix_cell(hass, "label", label_id, role_id, read, control)
 
-    A label grant covers every entity carrying the label — directly, or through
-    its device or area (mirroring HA's own label expansion) — so the refreshed
-    payload updates that label's row. In enforce a saved label grant re-applies
-    natively through the central guarded mode handler (CXR-02), like an area
-    grant; the write is serialized under the mutation lock.
-    """
+
+async def _set_matrix_cell(
+    hass: HomeAssistant,
+    kind: Kind,
+    target_id: str,
+    role_id: str,
+    read: bool,
+    control: bool,
+) -> MatrixResponse:
+    # Serialize writers so concurrent cell changes preserve the stored policy.
     async with mutation_lock(hass):
         entry_id, entry_data = _get_loaded_entry_data(hass)
         store = cast(TesseraStore, entry_data["store"])
         config = await store.async_load_config()
-        policy = await store.async_load_policy()
-
-        known_label_ids = {label["id"] for label in _labels(hass)}
-        if label_id not in known_label_ids:
-            raise LookupError(f"Unknown Tessera label: {label_id}")
+        policy = await async_load_editable_policy(store)
+        markers = read_markers(hass)
+        known_targets = markers.for_kind(kind)
+        if kind == "floor":
+            known_targets = {
+                floor["id"]: known_targets[floor["id"]]
+                for floor in _area_floor(hass).values()
+                if floor is not None and floor["id"] in known_targets
+            }
+        if target_id not in known_targets:
+            raise LookupError(f"Unknown Tessera {kind}: {target_id}")
         if role_id not in config["roles"]:
             raise LookupError(f"Unknown Tessera role: {role_id}")
 
-        policy = set_label_grant(
-            config,
-            policy,
-            label_id=label_id,
-            role_id=role_id,
-            read=read,
-            control=control,
-        )
-
-        await store.async_save_policy(policy)
-        preview = await _refresh_preview(
-            hass, entry_id, entry_data, store, config, policy
+        leaf = grant_leaf(read=read, control=control)
+        await store.async_save_policy(
+            set_cell(policy, kind, target_id, role_id, leaf, markers)
         )
         if config["mode"] == MODE_ENFORCE:
-            # CXR-02: enforce must re-apply the saved label grant to native auth,
-            # not merely refresh the preview. Same guarded path as area/floor
-            # grants; runs INSIDE the held lock with raw saves (must not re-acquire).
             from . import _compile_for_mode_safely
 
             await _compile_for_mode_safely(hass, entry_id, entry_data)
-        return _matrix_response(hass, config, policy, preview)
+            config = await store.async_load_config()
+        clear_grants_review(hass, entry_id)
+        return await _refresh_matrix(hass, entry_data, store, config)
 
 
-async def _refresh_preview(
+async def _refresh_matrix(
     hass: HomeAssistant,
-    entry_id: str,
     entry_data: dict[str, Any],
     store: TesseraStore,
     config: TesseraConfigData,
-    policy: TesseraPolicyData,
-) -> MonitorPreview:
-    """Compile and store the read-only monitor preview for the matrix panel."""
-    resolver = AreaEntityResolver.from_hass(hass)
-    compiled = await compile_current(store, resolver, config=config, policy=policy)
-    lint_report = lint_current_preview(config, policy, resolver, compiled)
-    preview = log_monitor_preview(
-        compiled, mode=config["mode"], lint_report=lint_report
-    )
-    entry_data["compiled"] = compiled
-    entry_data["lint"] = lint_report
-    entry_data["preview"] = preview
-    entry_data["store"] = store
-    cast(dict[str, Any], hass.data.setdefault(DOMAIN, {}))[entry_id] = entry_data
-    return preview
-
-
-def _matrix_response(
-    hass: HomeAssistant,
-    config: TesseraConfigData,
-    policy: TesseraPolicyData,
-    preview: MonitorPreview,
 ) -> MatrixResponse:
-    """Build the panel payload from schema-valid config and policy."""
+    """Build the matrix and its preview from the same filtered policy."""
+    resolver = AreaEntityResolver.from_hass(hass)
+    missing = await async_policy_missing(store)
+    effective = (
+        EffectivePolicy(default_policy_data(), (), ())
+        if missing
+        else await async_load_effective_policy(hass, store)
+    )
+    compiled = await compile_current(
+        hass, store, resolver, config=config, effective=effective
+    )
+    lint_report = lint_current_preview(config, effective.policy, resolver, compiled)
+    preview = monitor_preview(compiled, lint_report=lint_report)
+    from . import _surface_status, _suspended_by_kind
+
+    status = _surface_status(entry_data, config, effective)
+    if missing:
+        status = {**status, "effective": "unknown", "reason": "policy_missing"}
+    unclear = cast(tuple[str, ...], entry_data.get("admin_unclear_ids", ()))
+    ungrouped = cast(tuple[str, ...], entry_data.get("users_without_group_ids", ()))
+    names = (
+        {user.id: user.name for user in await hass.auth.async_get_users()}
+        if unclear or ungrouped
+        else {}
+    )
+
+    def accounts(ids: tuple[str, ...]) -> list[MatrixUser]:
+        return [
+            {"id": user_id, "name": names.get(user_id) or user_id}
+            for user_id in sorted(ids)
+        ]
+
+    policy = effective.policy
     areas = _areas(hass)
     roles = _roles(config)
     area_floor = _area_floor(hass)
@@ -447,6 +407,11 @@ def _matrix_response(
         "entities_by_area": _entities_by_area(hass, areas),
         "preview": preview,
         "lint": preview["lint"],
+        "status": status,
+        "directory": directory_status(entry_data, config),
+        "suspended": _suspended_by_kind(effective),
+        "admin_unclear_users": accounts(unclear),
+        "users_without_group": accounts(ungrouped),
     }
 
 

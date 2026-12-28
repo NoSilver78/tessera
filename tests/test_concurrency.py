@@ -11,6 +11,7 @@ from custom_components.tessera.const import DOMAIN
 from custom_components.tessera.resolver import AreaEntityResolution
 from custom_components.tessera.schema import default_config_data, default_policy_data
 from custom_components.tessera.store import mutation_lock
+from custom_components.tessera.targets import Markers
 from custom_components.tessera.websocket import async_set_matrix_grant
 
 
@@ -80,6 +81,10 @@ class SlowLoadStore:
         self.policy = policy
         self.load_count = 0
 
+    async def async_load_runtime(self) -> str:
+        """Return no committed runtime for this store fixture."""
+        return "missing"
+
     async def async_load_config(self) -> dict[str, Any]:
         """Load fake config."""
         return self.config
@@ -125,6 +130,15 @@ def _config(mode: str = "monitor") -> dict[str, Any]:
 
 
 def _install(monkeypatch: pytest.MonkeyPatch) -> None:
+    markers = Markers(
+        {area.id: area.id for area in AREAS}, {}, {}, {}, frozenset(), True
+    )
+    monkeypatch.setattr(
+        "custom_components.tessera.targets.read_markers", lambda _hass: markers
+    )
+    monkeypatch.setattr(
+        "custom_components.tessera.websocket.read_markers", lambda _hass: markers
+    )
     monkeypatch.setattr(
         "custom_components.tessera.websocket.ar.async_get",
         lambda hass: FakeAreaRegistry(AREAS),
@@ -164,8 +178,8 @@ async def test_concurrent_matrix_set_grant_persists_all_cells(
 
     granted = set(store.policy["area_grants"])
     assert granted == {"a0", "a1", "a2", "a3"}, f"lost updates: kept only {granted}"
-    # Serialized: each task reloaded after the previous save (not all-at-once).
-    assert store.load_count == len(AREAS)
+    # Each serialized edit loads the raw policy and reads back the filtered result.
+    assert store.load_count == 2 * len(AREAS)
 
 
 @pytest.mark.asyncio
@@ -174,10 +188,9 @@ async def test_enforce_reapply_runs_inside_lock_without_deadlock(
 ) -> None:
     """The enforce/fail-safe path runs INSIDE the held lock and must not deadlock.
 
-    The compile path (here a spy doing a nested RAW store write, as
-    ``_set_mode_monitor``/``async_fail_safe_to_off`` do) runs within the mutation
-    lock and must never re-acquire it. ``wait_for`` turns a reentrant deadlock
-    into a test failure instead of a hung suite.
+    The compile path runs within the mutation lock and may call the store
+    directly, as the spy does here. ``wait_for`` bounds the test if that path
+    tries to acquire the lock again.
     """
     _install(monkeypatch)
     store = SlowLoadStore(_config(mode="enforce"), default_policy_data())

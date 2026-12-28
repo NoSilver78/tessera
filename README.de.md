@@ -25,8 +25,9 @@ Home-Assistant-Auth-Store. **Kein Monkeypatch, kein Core-Fork.**
 - **Compiler** — übersetzt Policies in native HA-`PolicyPermissions` (expandiert Bereiche, Etagen und
   Labels zu Entity-IDs, inkl. der area-losen Direkt-Entitäten, die HAs `area_ids` allein verfehlt).
 - **Linter** — prüft Policies vor dem Anwenden auf Konflikte und Lücken.
-- **Dual-Mode-Mitgliedschaft** — lokale Rollen (`by_user`, Baseline, ohne Fremdabhängigkeit) **oder**
-  additiv ein Mapping aus einem externen IdP (`by_group`, z. B. Authentik/OIDC — optional).
+- **Mitgliedschaften** — lokale Rollen pro HA-Konto (`by_user`), auf Wunsch abgeglichen mit
+  **Authentik-Gruppen** (standardmäßig aus, mit Probelauf). `by_group` wird gespeichert und hat keine
+  Wirkung; die Vorabprüfung zählt solche Zuordnungen in `inactive_group_mappings`.
 - **Admin-Panel** „Tessera" in der HA-Seitenleiste (nur Administratoren), mit Umschalter
   `Bereiche ↔ Labels` zwischen zwei Boards: einem **Area-Board** (je Rolle die Herkunftsspalten
   **Floor | Area**, klickbar zum Setzen von Grants, Doppelvergabe-Markierung, aufklappbar bis auf
@@ -37,20 +38,22 @@ Home-Assistant-Auth-Store. **Kein Monkeypatch, kein Core-Fork.**
 ## Wie sich Tessera zu anderen Ansätzen verhält
 
 Tessera ist nicht der erste Versuch, Home Assistant nutzerbezogene Rechte zu geben — und das ist
-eine gute Nachricht: Es zeigt, dass der Bedarf real ist. Im HACS-Store gibt es zwei etablierte
+eine gute Nachricht: Es zeigt, dass der Bedarf real ist. Es gibt mehrere
 Alternativen, und Tessera geht bewusst einen anderen Weg. Der ehrliche Vergleich:
 
 | | **Durchsetzungs-Mechanismus** | **Scoping-Modell** | **Labels** |
 |---|---|---|---|
-| **Tessera** | **Native** HA-`PolicyPermissions`, geschrieben in den Auth-Store — **kein Monkeypatch, kein Core-Fork**; jeder Schreibvorgang ist gegated und fällt fail-safe auf `monitor` zurück | **Bereich / Etage als erstklassige Achse** × Rolle × *view / operate / change* | **Lebende Dimension** — Label × Rolle; später passende Entitäten werden beim nächsten Compile neu aufgelöst |
+| **Tessera** | **Native** HA-`PolicyPermissions`, geschrieben in den Auth-Store — **kein Monkeypatch, kein Core-Fork**; Apply mit Vorabprüfung und Journal | **Bereich / Etage als erstklassige Achse** × Rolle × *view / operate / change* | **Lebende Dimension** — Label × Rolle; später passende Entitäten werden beim nächsten Compile neu aufgelöst |
 | [`SamAthanas/user-rbac`](https://github.com/SamAthanas/user-rbac) | Middleware, die **Core-Service-Calls abfängt / patcht** (das eigene README weist darauf hin, dass dies bei HA-Updates brechen kann) | Rolle × Domain / Entity, Aktions-Ebene | — |
 | [`Darkdragon14/ha-access-control-manager`](https://github.com/Darkdragon14/ha-access-control-manager) | Native HA-Gruppen-Permissions | Gruppe × Entity, read / write | Einmal-Bulk-Helfer (laut dessen README erben später hinzugefügte Entitäten mit demselben Label **nicht** automatisch) |
+| [`FezVrasta/ha-rbac`](https://github.com/FezVrasta/ha-rbac) | Proxy vor Home Assistant (laut Projekt Alpha) | — | — |
 
 **Warum du Tessera wählen könntest:**
 
 - **Es patcht den Home-Assistant-Core nicht.** Rechte werden in HAs *native* Gruppen-
-  `PolicyPermissions` kompiliert. Deaktivierst du Tessera, kehrt HA in den Auslieferungszustand
-  zurück — nichts zurückzudrehen, und keine Abfang-Schicht, die ein Core-Update brechen kann.
+  `PolicyPermissions` kompiliert. Setze vor dem Deaktivieren oder Entfernen den Modus auf `off`
+  und prüfe das Ergebnis. Der [Guide](docs/GUIDE.de.md#deinstallation--wiederherstellung) beschreibt
+  auch die Wiederherstellung von Hand.
 - **Bereiche und Etagen sind die primäre Achse**, kein nachträglicher Aufsatz über Entitäten —
   Grants lesen sich so, wie du über dein Haus denkst.
 - **Labels bleiben lebendig.** Ein Label-Grant wird bei jedem Compile neu aufgelöst; eine Entität,
@@ -67,18 +70,20 @@ monitor-first Rollout.**
 
 ## Projektstatus
 
-**Veröffentlicht (v0.9.6) · im HACS-Default-Store · `enforce` dev-erprobt und in einer Live-Instanz aktiv · breite Multi-Setup-Erprobung erwünscht.**
+**Veröffentlicht (v0.10.0) · im HACS-Default-Store · `enforce` dev-erprobt und in einer Live-Instanz aktiv · breite Multi-Setup-Erprobung erwünscht.**
+
+Was sich geändert hat, steht im [Changelog](CHANGELOG.md).
 
 | Baustein | Stand |
 |---|---|
 | **Core** (Store · Compiler · Linter · Schema · Config-Flow) | ✅ funktionsfähig |
 | **Monitor** (read-only Vorschau + Matrix-Panel) | ✅ funktionsfähig |
 | **Enforce-Maschinerie** (Plan · Bindings · Write+Guards · Restore/Recovery) | ✅ gebaut, adversarial gegated |
-| **Enforce-Verdrahtung** (`mode=enforce` schaltet scharf) | ✅ verdrahtet — `mode=enforce` schreibt nativen Auth; Fehler → fail-safe auf `monitor` |
+| **Enforce-Verdrahtung** (`mode=enforce` schaltet scharf) | ✅ verdrahtet — `mode=enforce` schreibt nativen Auth; Status zeigt gewünschte und tatsächliche Wirkung |
 | **Area-Board-Panel** (Floor\|Area-Herkunft · Doppel-Markierung · Entity-Aufklappen · Area+Floor editierbar) | ✅ funktionsfähig |
 | **End-to-End gegen Dev-Instanz + Live-Betrieb** | ✅ Dev-E2E durchlaufen + Live-`enforce` verifiziert; **breiter Multi-Setup-Soak erwünscht** |
 | **HACS-Aktivierung** (`hacs.json` · HACS+hassfest-CI · Brand-Icon) | ✅ erledigt |
-| **HACS** (public · getaggte Releases) | ✅ v0.2.0–v0.9.6 · **im HACS-Default-Store** seit 18.10.2026 ([hacs/default#8877](https://github.com/hacs/default/pull/8877)) |
+| **HACS** (public · getaggte Releases) | ✅ v0.2.0–v0.10.0 · **im HACS-Default-Store** seit 18.10.2026 ([hacs/default#8877](https://github.com/hacs/default/pull/8877)) |
 
 Die ganze Geschichte — Vision, Phasen, was als Nächstes kommt und **wo wir Unterstützung gut
 gebrauchen können** — steht in der **[ROADMAP](ROADMAP.md)** und in **[CONTRIBUTING](CONTRIBUTING.md)**.
@@ -95,7 +100,7 @@ Troubleshooting und FAQ — mit Screenshots:
 
 > Tessera ist **im HACS-Default-Store** (seit 18.10.2026): **HACS → Integrationen** öffnen, nach
 > **Tessera** suchen, herunterladen, Home Assistant neu starten, dann die Integration hinzufügen.
-> Aktuelles Release: **v0.9.6**.
+> Aktuelles Release: **v0.10.0**.
 >
 > Der Custom-Repository-Weg unten funktioniert weiterhin und bleibt dokumentiert — für ein
 > gepinntes Release oder wenn dein HACS den Store-Eintrag noch nicht kennt:
@@ -106,10 +111,9 @@ Troubleshooting und FAQ — mit Screenshots:
 4. **Home Assistant neu starten.**
 5. **Einstellungen → Geräte & Dienste → Integration hinzufügen → Tessera**.
 
-**Getestete HA-Linien:** Home Assistant **2026.7.x–2026.12.x** (zuletzt validiertes Release: **2026.12.0**;
-siehe *[Version-Guard](#version-guard-private-ha-apis)*). Innerhalb einer validierten Feature-Linie
-wird jedes Patch-Release akzeptiert; auf einem **nicht validierten** Monats-Release blockiert der
-Laufzeit-Guard den `enforce`-Schreibpfad und hält Tessera im read-only `monitor`-Zustand.
+**Getestete HA-Linien:** Home Assistant **2026.7.x–2026.12.x** (zuletzt validiertes Release
+**2026.12.0**, siehe [Version-Guard](#version-guard-private-ha-apis)). Der Guard akzeptiert Patches
+in validierten Linien und sperrt neue Enforce-Schreibvorgänge auf anderen Monats-Linien.
 
 ## Sicherheitsmodell (ehrlich)
 
@@ -117,51 +121,42 @@ Tessera kennt drei Betriebsmodi. **Der Default ist nicht-eingreifend.**
 
 | Modus | Wirkung |
 |---|---|
-| `off` | Tessera tut nichts. |
-| `monitor` | Tessera **berechnet** Permissions und zeigt Abweichungen (Panel + Logs), **schreibt aber NICHT** in den Auth-Store. Sicher zum Einfahren. |
+| `off` | Löst die Tessera-Bindungen und beendet Vorschau und Durchsetzung. |
+| `monitor` | Löst beim Wechsel aus `enforce` zuerst die Bindungen. Danach berechnet Tessera die Vorschau und zeigt Abweichungen in Panel und Logs. |
 | `enforce` | Tessera **schreibt** die kompilierten Permissions aktiv in den HA-Auth-Store (native Gruppen-`PolicyPermissions` + Rebind der `group_ids`) und greift real in Zugriffe ein. |
 
-> **Aktueller Stand:** `enforce` ist verdrahtet und **schreibt** beim Setzen von `mode=enforce` nativen
-> Auth-Zustand — nach einer fail-closed Gate-Sequenz (HA-Version → Compile →
-> [D9-Vorprüfung](docs/GUIDE.de.md#das-d9-gate) → Linter → Lockout-Precheck → unveränderlicher
-> Snapshot/Journal → Apply). **Jeder Fehler in dieser Kette fällt sicher auf `monitor` zurück**
-> (kein halb-scharfer Zustand); ein abgebrochener Lauf wird beim Start aus dem Pre-Install-Snapshot
-> wiederhergestellt. Was noch **aussteht**, ist der breite Praxis-Nachweis (Soak + Dogfood über viele
-> Setups, siehe [ROADMAP](ROADMAP.md)). Beginne deshalb mit `monitor`, prüfe die berechneten Verdicts,
-> und wechsle erst dann bewusst zu `enforce`.
+> **Aktueller Stand:** `enforce` schreibt nativen Auth-Zustand nach HA-Versionsprüfung, Compile,
+> [D9-Gate](docs/GUIDE.de.md#das-d9-gate), Linter, Aussperrprüfung und gesichertem Snapshot.
+> Ein blockierter Erst-Apply kann auf `monitor` fallen. Bei laufendem `enforce` bleibt der zuletzt
+> angewandte Stand wirksam und Tessera meldet `stale`. Ein fehlgeschlagener Apply wird auf seinen
+> vorherigen Stand zurückgeführt. Breite Erprobung steht weiter aus (siehe [ROADMAP](ROADMAP.md)).
+> Beginne mit `monitor`, prüfe die Vorschau und wechsle dann bewusst zu `enforce`.
 
 ### Allow-only-Modell
-Tessera vergibt Berechtigungen **additiv (allow-only)**: Eine Policy *gewährt* Zugriff; nicht
-gewährter Zugriff bleibt verwehrt. Tessera setzt **keine** Deny-Regeln und hebelt **keine**
-HA-eigenen Admin-Rechte aus. Owner und systemerzeugte Konten werden nie verändert.
+Tessera vergibt Berechtigungen additiv. HA-eigene Administratorrechte bleiben erhalten. Tessera
+kann nachweislich selbst vergebene Adminrechte entziehen. Owner und Systemkonten werden beim Apply
+ausgelassen. HA-Konten in `system-read-only` behalten das Leserecht auf alle Entitäten. Panel und
+Vorabprüfung nennen die Anzahl der betroffenen Konten.
 
 ### Dokumentierte Leak-Pfade (bekannte Grenzen)
-HA-Permissions wirken **nicht** auf jeder Oberfläche identisch. Tessera kann diese HA-internen
-Pfade **nicht** schließen — sie sind hier ehrlich dokumentiert:
+- **Leseoberflächen:** Kamera-Streams, Templates, Logbuch, Statistik, Medien, Registries,
+  Dashboard-Inhalte über WebSocket und Assist können Informationen über die Matrix hinaus zeigen.
+  HA filtert den Verlauf nach Leserecht der Entitäten.
+- **Aktionen:** To-do-Einträge verschieben, Skripte starten, Automationen ohne Nutzerbezug und
+  Dienste ohne Entitätsziel können außerhalb der Entitätsprüfung liegen.
+- **Offene Verbindungen:** Ein Rechteentzug schließt laufende Verbindungen nicht automatisch.
 
-- **`render_template` / Template-Sensoren** — Templates können Zustände von Entitäten lesen, auf die
-  ein Benutzer per UI keinen Zugriff hat; Werte können indirekt durchsickern.
-- **Logbook / History** — Verlaufsansichten können Ereignisse zu eingeschränkten Entitäten
-  offenlegen, je nach HA-Version und Konfiguration.
-- **Assist / Conversation** — Sprach-/Konversations-Agenten können Zustände abfragen oder Aktionen
-  auslösen, die die Permission-Schicht teilweise umgehen.
-
-> Tessera ist **keine** vollständige Daten-Isolation. Sind diese Pfade für dich relevant, ergänze
-> HA-seitige Maßnahmen (Entitäten aus Assist ausschließen, Template-Exposition begrenzen).
+> Tessera schützt vor Fehlbedienung. Die Grenzen der Datenabschottung stehen in
+> [SECURITY.md](SECURITY.md#bekannte-grenzen-kein-bug--by-design-dokumentiert).
 
 ### Version-Guard (private HA-APIs)
 Tessera schreibt teils über **private/undokumentierte HA-Auth-APIs**, für die Home Assistant **keine**
 Stabilitätsgarantie gibt — sie können zwischen Releases brechen. Schutz:
 
-- **Aktiver Schutz (Laufzeit-Guard):** Der Auth-Schreibpfad prüft im Code auf die validierten HA-
-  **Feature-Linien** (`SUPPORTED_HA_AUTH_FEATURES`, derzeit **2026.7**, **2026.8**, **2026.9**,
-  **2026.10**, **2026.11** und **2026.12**; zuletzt validiertes Release `SUPPORTED_HA_AUTH_VERSION` = **2026.12.0**). HA liefert
-  Auth-Store-Breaking-Changes nur in der Monats-Feature-Linie aus, daher wird jedes **Patch** in einer
-  validierten Linie akzeptiert, während ein **nicht validiertes Monats-Release** den Schreibpfad
-  **fail-closed** lässt und `enforce` auf den read-only `monitor`-Zustand zurückfällt — **kein**
-  nativer Write. **Ein nicht validiertes HA-Monats-Update pausiert `enforce` also sicher**, bis eine
-  Tessera-Version die neue Linie verifiziert (Details:
-  [Anleitung → Was zu beachten ist](docs/GUIDE.de.md#was-zu-beachten-ist)).
+- **Aktiver Schutz (Laufzeit-Guard):** `SUPPORTED_HA_AUTH_FEATURES` erlaubt **2026.7 bis
+  2026.12** einschließlich Patch-Releases. Auf einer unvalidierten Monats-Linie bleiben angewandte
+  Rechte bestehen und der Status ist `stale`. `off` nutzt die öffentliche Auth-API. Prüfe den
+  Rückweg nach dem nächsten HA-Neustart (siehe [Guide](docs/GUIDE.de.md#der-versions-guard-und-ha-updates)).
 - Ein zusätzlicher `hacs.json`-Pin der HA-Mindestversion ist **bewusst noch nicht** gesetzt (die
   HACS-Validierung lehnte den Wert als künftiges Minimum ab); die eigentliche Absicherung ist und
   bleibt der Laufzeit-Guard oben.

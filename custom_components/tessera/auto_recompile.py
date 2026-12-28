@@ -27,7 +27,8 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 
 LOGGER = logging.getLogger(__name__)
 
@@ -94,6 +95,8 @@ def async_setup_auto_recompile(
     hass: HomeAssistant,
     on_unload: Callable[[Callable[[], None]], None],
     recompile: Callable[[], Awaitable[None]],
+    *,
+    state_targets: Callable[[], frozenset[str]] | None = None,
 ) -> None:
     """Listen for relevant changes and schedule one debounced ``recompile``.
 
@@ -116,6 +119,22 @@ def async_setup_auto_recompile(
         on_unload(
             hass.bus.async_listen(
                 event_type, _listener(debouncer.async_schedule_call, is_relevant)
+            )
+        )
+
+    if state_targets is not None:
+
+        @callback
+        def _presence_changed(data: EventStateChangedData) -> bool:
+            return (data["old_state"] is None) != (data["new_state"] is None) and data[
+                "entity_id"
+            ] in state_targets()
+
+        on_unload(
+            hass.bus.async_listen(
+                EVENT_STATE_CHANGED,
+                _listener(debouncer.async_schedule_call, _always),
+                event_filter=_presence_changed,
             )
         )
 

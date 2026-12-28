@@ -1,9 +1,9 @@
 # Tessera service definitions. Human-readable names and descriptions live in
-# strings.json (and translations/) under "services". The recompile service
-# takes no fields: it recompiles every loaded entry for its current mode — a
-# read-only preview in off/monitor, and a native re-apply (auth-store writes)
-# in enforce.
+# strings.json (and translations/) under "services". Write actions report an
+# error after processing all loaded entries if a requested mode is unconfirmed.
+# Preflight is read-only and returns status and suspended grant targets.
 recompile:
+sync_directory:
 acknowledge_component:
   fields:
     domain:
@@ -82,6 +82,7 @@ import:
     label_grants:
       selector:
         object:
+clear_suspended_grants:
 preflight:
 set_mode:
   fields:
