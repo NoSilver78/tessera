@@ -7,7 +7,7 @@
 **Deutsch** · [English](GUIDE.md)
 
 [![HACS](https://img.shields.io/badge/HACS-Default%20Store-41BDF5.svg?style=flat-square)](https://github.com/NoSilver78/tessera)
-[![Version](https://img.shields.io/badge/version-0.10.0-blue.svg?style=flat-square)](https://github.com/NoSilver78/tessera/releases)
+[![Version](https://img.shields.io/badge/version-0.10.1-blue.svg?style=flat-square)](https://github.com/NoSilver78/tessera/releases)
 [![HA](https://img.shields.io/badge/Home%20Assistant-2026.7.x%20--%202026.12.x-41BDF5.svg?style=flat-square)](#voraussetzungen)
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](../LICENSE)
 
@@ -285,9 +285,24 @@ Das ganze Modell lässt sich auch in **einem** idempotenten Aufruf provisioniere
    und Entzüge. Die Vorschau lässt Nutzer und Rechte in Home Assistant unverändert.
 4. Wähle **Abgleich einschalten**. Verlange in `hass-oidc-auth` vorhandene Nutzer
    (`require_existing_user`), schalte nach der Einrichtung die automatische Verknüpfung
-   per Name ab (`automatic_user_linking`) und lass `roles.admin` leer. Bestätige die
-   Vorschau und die OIDC-Einstellungen. Du kannst einzelne passende Handrollen
-   übernehmen lassen. Der Dialog listet diese Zuweisungen vor der Bestätigung auf.
+   per Name ab (`automatic_user_linking`) und setze `roles.admin` auf einen leeren Text:
+
+   ```yaml
+   auth_oidc:
+     features:
+       require_existing_user: true
+       automatic_user_linking: false
+     roles:
+       admin: ""
+   ```
+
+   Lass die Zeile `admin: ""` stehen. Fehlt sie, verwendet `hass-oidc-auth` den
+   Standard-Gruppennamen `admins` und macht neue Konten aus dieser Gruppe zu
+   Administratoren. Starte Home Assistant nach der YAML-Änderung neu.
+
+   Bestätige die Vorschau und die OIDC-Einstellungen. Du kannst einzelne passende
+   Handrollen übernehmen lassen. Der Dialog listet diese Zuweisungen vor der Bestätigung
+   auf.
 
 Im Modus **Durchsetzen** wendet Home Assistant die abgeglichenen Rollen an. Tessera
 fragt Authentik alle fünf Minuten ab. Entzüge bei vorhandenen Konten brauchen einen

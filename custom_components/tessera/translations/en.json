@@ -109,7 +109,7 @@
         "description": "{changed}\n\n{reason}\n\n**Grants**\n\n{add}\n\n**Withdrawals**\n\n{remove}\n\n**Roles to take over**\n\n{take_over}\n\n**Notices**\n\n{warnings}",
         "data": {
           "preview_confirmed": "I checked the preview.",
-          "oidc_confirmed": "I checked that require_existing_user is on, automatic_user_linking is off, and roles.admin is empty in hass-oidc-auth."
+          "oidc_confirmed": "I checked that require_existing_user is on, automatic_user_linking is off, and roles.admin is set to \"\" (not removed) in hass-oidc-auth."
         }
       },
       "authentik_approve": {

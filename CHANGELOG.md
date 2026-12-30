@@ -7,6 +7,19 @@ Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+## [0.10.1] — 2026-12-30
+
+Korrigiert eine Anleitung und den zugehörigen Dialogtext. Die Programmlogik ist unverändert.
+
+### Behoben
+
+- **Anleitung und Einschaltdialog zu `roles.admin` in `hass-oidc-auth`.** Der Wert muss
+  ausdrücklich `""` sein. Fehlt die Zeile, gilt der Standard-Gruppenname `admins`, und neue
+  Konten aus dieser Gruppe werden Administratoren. Wer die Zeile nach der bisherigen
+  Anleitung entfernt hat, sollte sie als `admin: ""` eintragen, Home Assistant neu starten und
+  prüfen, ob unerwartete Administratoren entstanden sind. Mit `require_existing_user: true`
+  legt die Anmeldung keine neuen Konten an.
+
 ## [0.10.0] — 2026-12-29
 
 **Update empfohlen.** Diese Version schließt Lücken beim Entzug von Admin-Rechten, beim Rückweg

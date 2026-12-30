@@ -109,7 +109,7 @@
         "description": "{changed}\n\n{reason}\n\n**Vergaben**\n\n{add}\n\n**Entzüge**\n\n{remove}\n\n**Übernahmen**\n\n{take_over}\n\n**Hinweise**\n\n{warnings}",
         "data": {
           "preview_confirmed": "Ich habe die Vorschau geprüft.",
-          "oidc_confirmed": "Ich habe geprüft, dass in hass-oidc-auth require_existing_user an, automatic_user_linking aus und roles.admin leer ist."
+          "oidc_confirmed": "Ich habe geprüft, dass in hass-oidc-auth require_existing_user an, automatic_user_linking aus und roles.admin auf \"\" gesetzt ist (nicht entfernt)."
         }
       },
       "authentik_approve": {
