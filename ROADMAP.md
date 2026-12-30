@@ -1,7 +1,7 @@
 # Roadmap
 
 Dieses Dokument beschreibt **wohin Tessera will**, **wo es gerade steht** und **was noch zu tun
-ist**. Stand **28. Dezember 2026** (v0.10.0 · im HACS-Default-Store · HA-Linien 2026.7–2026.12
+ist**. Stand **30. Dezember 2026** (v0.10.1 · im HACS-Default-Store · HA-Linien 2026.7–2026.12
 validiert).
 Es ist bewusst ehrlich — auch über offene Flanken (siehe ganz unten).
 

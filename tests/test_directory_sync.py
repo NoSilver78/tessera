@@ -1931,7 +1931,7 @@ def test_review_oidc_instructions_and_guide(language):
         for setting in (
             "require_existing_user",
             "automatic_user_linking",
-            "roles.admin",
+            'roles.admin auf ""' if language == "de" else 'roles.admin is set to ""',
         )
     )
     activation = steps["authentik_enable"]["description"]
@@ -1948,6 +1948,8 @@ def test_review_oidc_instructions_and_guide(language):
         assert "immediately" in provenance and "no longer withdraw" in provenance
         assert "clears your mappings" in invalid
         guide = root / "docs" / "GUIDE.md"
+    # Omitting the key falls back to the "admins" group in hass-oidc-auth.
+    assert '       admin: ""\n' in guide.read_text()
     assert "`tessera.sync_directory`" in guide.read_text()
 
 

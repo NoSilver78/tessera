@@ -67,7 +67,7 @@ permissions, with a safe monitor-first rollout.**
 
 ## Project status
 
-**Published (v0.10.0) · in the HACS default store · `enforce` dev-proven and active in a live instance · broad multi-setup testing wanted.**
+**Published (v0.10.1) · in the HACS default store · `enforce` dev-proven and active in a live instance · broad multi-setup testing wanted.**
 
 See the [changelog](CHANGELOG.md) for what has changed.
 
@@ -80,7 +80,7 @@ See the [changelog](CHANGELOG.md) for what has changed.
 | **Area-Board panel** (Floor\|Area provenance · double marker · entity expand · Area+Floor editable) | ✅ working |
 | **End-to-end against a dev instance + live operation** | ✅ dev E2E run + live `enforce` verified; **broad multi-setup soak wanted** |
 | **HACS enablement** (`hacs.json` · HACS+hassfest CI · brand icon) | ✅ done |
-| **HACS** (public · tagged releases) | ✅ v0.2.0–v0.10.0 · **in the HACS default store** since 2026-10-18 ([hacs/default#8877](https://github.com/hacs/default/pull/8877)) |
+| **HACS** (public · tagged releases) | ✅ v0.2.0–v0.10.1 · **in the HACS default store** since 2026-10-18 ([hacs/default#8877](https://github.com/hacs/default/pull/8877)) |
 
 The whole story — vision, phases, what comes next, and **where help is most useful** — is in the
 **[ROADMAP](ROADMAP.md)** and in **[CONTRIBUTING](CONTRIBUTING.md)**.
@@ -97,7 +97,7 @@ HA updates!), troubleshooting and FAQ — with screenshots:
 
 > Tessera is **in the HACS default store** (since 2026-10-18): open **HACS → Integrations**, search
 > for **Tessera**, download it, restart Home Assistant, then add the integration. Current release:
-> **v0.10.0**.
+> **v0.10.1**.
 >
 > The custom-repository path below still works and stays documented — use it to pin a specific
 > release or if your HACS has not picked up the store entry yet:

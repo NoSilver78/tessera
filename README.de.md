@@ -70,7 +70,7 @@ monitor-first Rollout.**
 
 ## Projektstatus
 
-**Veröffentlicht (v0.10.0) · im HACS-Default-Store · `enforce` dev-erprobt und in einer Live-Instanz aktiv · breite Multi-Setup-Erprobung erwünscht.**
+**Veröffentlicht (v0.10.1) · im HACS-Default-Store · `enforce` dev-erprobt und in einer Live-Instanz aktiv · breite Multi-Setup-Erprobung erwünscht.**
 
 Was sich geändert hat, steht im [Changelog](CHANGELOG.md).
 
@@ -83,7 +83,7 @@ Was sich geändert hat, steht im [Changelog](CHANGELOG.md).
 | **Area-Board-Panel** (Floor\|Area-Herkunft · Doppel-Markierung · Entity-Aufklappen · Area+Floor editierbar) | ✅ funktionsfähig |
 | **End-to-End gegen Dev-Instanz + Live-Betrieb** | ✅ Dev-E2E durchlaufen + Live-`enforce` verifiziert; **breiter Multi-Setup-Soak erwünscht** |
 | **HACS-Aktivierung** (`hacs.json` · HACS+hassfest-CI · Brand-Icon) | ✅ erledigt |
-| **HACS** (public · getaggte Releases) | ✅ v0.2.0–v0.10.0 · **im HACS-Default-Store** seit 18.10.2026 ([hacs/default#8877](https://github.com/hacs/default/pull/8877)) |
+| **HACS** (public · getaggte Releases) | ✅ v0.2.0–v0.10.1 · **im HACS-Default-Store** seit 18.10.2026 ([hacs/default#8877](https://github.com/hacs/default/pull/8877)) |
 
 Die ganze Geschichte — Vision, Phasen, was als Nächstes kommt und **wo wir Unterstützung gut
 gebrauchen können** — steht in der **[ROADMAP](ROADMAP.md)** und in **[CONTRIBUTING](CONTRIBUTING.md)**.
@@ -100,7 +100,7 @@ Troubleshooting und FAQ — mit Screenshots:
 
 > Tessera ist **im HACS-Default-Store** (seit 18.10.2026): **HACS → Integrationen** öffnen, nach
 > **Tessera** suchen, herunterladen, Home Assistant neu starten, dann die Integration hinzufügen.
-> Aktuelles Release: **v0.10.0**.
+> Aktuelles Release: **v0.10.1**.
 >
 > Der Custom-Repository-Weg unten funktioniert weiterhin und bleibt dokumentiert — für ein
 > gepinntes Release oder wenn dein HACS den Store-Eintrag noch nicht kennt:

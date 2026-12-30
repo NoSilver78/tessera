@@ -7,7 +7,7 @@
 [Deutsch](GUIDE.de.md) · **English**
 
 [![HACS](https://img.shields.io/badge/HACS-Default%20Store-41BDF5.svg?style=flat-square)](https://github.com/NoSilver78/tessera)
-[![Version](https://img.shields.io/badge/version-0.10.0-blue.svg?style=flat-square)](https://github.com/NoSilver78/tessera/releases)
+[![Version](https://img.shields.io/badge/version-0.10.1-blue.svg?style=flat-square)](https://github.com/NoSilver78/tessera/releases)
 [![HA](https://img.shields.io/badge/Home%20Assistant-2026.7.x%20--%202026.12.x-41BDF5.svg?style=flat-square)](#prerequisites)
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](../LICENSE)
 
@@ -281,9 +281,24 @@ The whole model can also be provisioned in **one** idempotent call — see
    The preview leaves Home Assistant users and permissions unchanged.
 4. Choose **Turn on directory sync**. In `hass-oidc-auth`, require existing users
    (`require_existing_user`), turn off automatic name linking after setup
-   (`automatic_user_linking`), and leave `roles.admin` unset. Confirm the preview and
-   the OIDC settings. You can choose to let the sync take over individual matching
-   roles you assigned manually. The dialog lists those assignments before you confirm.
+   (`automatic_user_linking`), and set `roles.admin` to an empty string:
+
+   ```yaml
+   auth_oidc:
+     features:
+       require_existing_user: true
+       automatic_user_linking: false
+     roles:
+       admin: ""
+   ```
+
+   Keep the `admin: ""` line. Without it, `hass-oidc-auth` uses its default group name
+   `admins` and makes new accounts from that group administrators. Restart Home Assistant
+   after changing the YAML.
+
+   Confirm the preview and the OIDC settings. You can choose to let the sync take over
+   individual matching roles you assigned manually. The dialog lists those assignments
+   before you confirm.
 
 With **Enforce**, Home Assistant applies the synchronized role assignments. Tessera
 checks Authentik every five minutes. Withdrawals for existing accounts need a second
