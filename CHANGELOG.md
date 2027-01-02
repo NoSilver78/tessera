@@ -7,6 +7,29 @@ Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+## [0.10.2] — 2027-01-02
+
+**Vor dem Update auf Home Assistant 2027.1 installieren.** Ältere Tessera-Versionen pausieren
+`enforce` auf dieser Linie. Bestehende Rechte bleiben beim Update gleich.
+
+### Hinzugefügt
+
+- **HA 2027.1 als validierte Auth-Linie.** Der Versions-Guard akzeptiert jetzt die Linien
+  **2026.7 bis 2027.1**. Im Quelldiff von `2026.12.4` zu `2027.1.0b0` ist `auth/permissions/`
+  byte-identisch. `auth/models.py` blendet nur Geheimnisse in der Textdarstellung aus.
+  `auth/auth_store.py` widerruft neuerdings nicht eingelöste Anmeldedaten. `_groups`,
+  `_data_to_save()` und `async_get_groups` sind unverändert.
+- Die Contract-Matrix fährt zusätzlich `2027.1.0b0`. Der Release-Pin bleibt bis zum stabilen
+  HA-Release auf `2026.12.0`.
+
+### Behoben
+
+- **Schreibfehler auf HA 2027.1.** Home Assistant meldet einen fehlgeschlagenen Schreibvorgang
+  jetzt als Ausnahme, statt ihn nur zu protokollieren. Tessera wertet beides gleich: Ein Apply oder
+  Rückweg gilt als unbestätigt und behält den genauen Grund im Status. Scheitert in den Optionen
+  das Speichern der Rechte, bleibt eine bereits gespeicherte Rollenänderung beim
+  Authentik-Abgleich zur Anwendung vorgemerkt.
+
 ## [0.10.1] — 2026-12-30
 
 Korrigiert eine Anleitung und den zugehörigen Dialogtext. Die Programmlogik ist unverändert.

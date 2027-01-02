@@ -166,8 +166,11 @@ async def test_installed_auth_storage_can_be_confirmed_and_reopened(
         "minor_version",
         "read_only",
     }
-    parameters = inspect.signature(Store).parameters
-    assert expected_options <= parameters.keys()
+    # Read the names from the code object. inspect.signature() would evaluate the
+    # annotations, and HA 2027.1 imports one of their types for type checking only.
+    code = Store.__init__.__code__
+    parameters = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
+    assert expected_options <= set(parameters)
     assert inspect.iscoroutinefunction(Store.async_load)
     assert inspect.iscoroutinefunction(Store.async_save)
 

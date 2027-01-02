@@ -19,6 +19,7 @@ from custom_components.tessera.directory.authentik import AuthentikError, Direct
 from custom_components.tessera.directory.linking import link_accounts
 from custom_components.tessera.directory.models import Account, Group, Snapshot
 from custom_components.tessera.directory.store import DirectoryStore, MappingError
+from custom_components.tessera.directory.sync import DirectorySync
 from custom_components.tessera.runtime_state import default_runtime_data
 from custom_components.tessera.schema import default_config_data, default_policy_data
 from custom_components.tessera.store import (
@@ -29,6 +30,7 @@ from homeassistant import config_entries, data_entry_flow, loader
 from homeassistant.auth.models import Credentials
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
+from homeassistant.util.file import WriteError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 DISCOVERY = "https://example.com/application/o/ha/.well-known/openid-configuration"
@@ -374,6 +376,33 @@ async def test_authentik_dialog_rechecks_role_and_checks_mapping_write(
     result = await site.flow.async_step_authentik_roles({"roles": ["viewer"]})
     assert result["reason"] == "mapping_save_failed"
     assert not (site.path / "tessera.directory").exists()
+
+
+async def test_raised_policy_write_keeps_saved_config_pending(site, monkeypatch):
+    """A policy write that raises leaves the saved config marked for apply.
+
+    HA raises write errors from 2027.1 on. The config is on disk by then, so the
+    directory sync must still apply it.
+    """
+    job = Mock(spec=DirectorySync)
+    monkeypatch.setitem(
+        site.hass.data.setdefault("tessera", {}),
+        site.entry.entry_id,
+        {"directory_sync": job},
+    )
+    save = Store.async_save
+
+    async def raise_policy_write(self, data):
+        if self.key == "tessera.policy":
+            raise WriteError("simulated write failure")
+        await save(self, data)
+
+    monkeypatch.setattr(Store, "async_save", raise_policy_write)
+    with pytest.raises(WriteError):
+        await site.flow._save_preview_finish(
+            site.config, default_policy_data(), confirm_config=True
+        )
+    job.async_mark_apply_pending.assert_called_once_with()
 
 
 @pytest.mark.parametrize(

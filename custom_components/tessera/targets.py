@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from homeassistant.core import CoreState
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import floor_registry as fr
@@ -281,7 +283,9 @@ async def async_load_effective_policy(
     markers = read_markers(hass)
     if migrate and (adopted := adopt_missing(stored, markers)) != stored:
         young = _count_young_targets(hass, entry, stored, markers)
-        await store.async_save_policy(adopted)
+        # HA 2027.1 raises write errors that older lines only log.
+        with suppress(HomeAssistantError):
+            await store.async_save_policy(adopted)
         if await store.async_load_policy() != adopted:
             raise TargetMarkersUnconfirmed(
                 "grant target markers could not be confirmed"

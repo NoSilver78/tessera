@@ -67,7 +67,7 @@ permissions, with a safe monitor-first rollout.**
 
 ## Project status
 
-**Published (v0.10.1) · in the HACS default store · `enforce` dev-proven and active in a live instance · broad multi-setup testing wanted.**
+**Published (v0.10.2) · in the HACS default store · `enforce` dev-proven and active in a live instance · broad multi-setup testing wanted.**
 
 See the [changelog](CHANGELOG.md) for what has changed.
 
@@ -80,7 +80,7 @@ See the [changelog](CHANGELOG.md) for what has changed.
 | **Area-Board panel** (Floor\|Area provenance · double marker · entity expand · Area+Floor editable) | ✅ working |
 | **End-to-end against a dev instance + live operation** | ✅ dev E2E run + live `enforce` verified; **broad multi-setup soak wanted** |
 | **HACS enablement** (`hacs.json` · HACS+hassfest CI · brand icon) | ✅ done |
-| **HACS** (public · tagged releases) | ✅ v0.2.0–v0.10.1 · **in the HACS default store** since 2026-10-18 ([hacs/default#8877](https://github.com/hacs/default/pull/8877)) |
+| **HACS** (public · tagged releases) | ✅ v0.2.0–v0.10.2 · **in the HACS default store** since 2026-10-18 ([hacs/default#8877](https://github.com/hacs/default/pull/8877)) |
 
 The whole story — vision, phases, what comes next, and **where help is most useful** — is in the
 **[ROADMAP](ROADMAP.md)** and in **[CONTRIBUTING](CONTRIBUTING.md)**.
@@ -97,7 +97,7 @@ HA updates!), troubleshooting and FAQ — with screenshots:
 
 > Tessera is **in the HACS default store** (since 2026-10-18): open **HACS → Integrations**, search
 > for **Tessera**, download it, restart Home Assistant, then add the integration. Current release:
-> **v0.10.1**.
+> **v0.10.2**.
 >
 > The custom-repository path below still works and stays documented — use it to pin a specific
 > release or if your HACS has not picked up the store entry yet:
@@ -108,7 +108,7 @@ HA updates!), troubleshooting and FAQ — with screenshots:
 4. **Restart Home Assistant.**
 5. **Settings → Devices & Services → Add Integration → Tessera**.
 
-**Tested HA lines:** Home Assistant **2026.7.x–2026.12.x** (latest validated release **2026.12.0**,
+**Tested HA lines:** Home Assistant **2026.7.x–2027.1.x** (latest validated release **2026.12.0**,
 see [version guard](#version-guard-private-ha-apis)). The guard accepts patches on validated lines
 and blocks new enforce writes on other monthly releases.
 
@@ -151,7 +151,7 @@ Tessera writes partly through **private/undocumented HA auth APIs** for which Ho
 **no** stability guarantee — they can break between releases. Protection:
 
 - **Active protection (runtime guard):** `SUPPORTED_HA_AUTH_FEATURES` permits **2026.7 through
-  2026.12**, including patch releases. On an unvalidated monthly release, applied permissions remain
+  2027.1**, including patch releases. On an unvalidated monthly release, applied permissions remain
   and status is `stale`. `off` uses the public auth API. Check the restored rights after the next
   HA restart (see [guide](docs/GUIDE.md#the-version-guard-and-ha-updates)).
 - An additional `hacs.json` pin of the minimum HA version is **deliberately not** set (HACS validation

@@ -501,6 +501,10 @@ async def test_flush_detects_swallowed_write_and_shutdown(
     with monkeypatch.context() as patch:
         patch.setattr(Store, "_async_write_data", fail_write)
         assert not await writer.flush_confirmed()
+    with monkeypatch.context() as patch:
+        # HA 2027.1 raises the error from async_save instead of logging it.
+        patch.setattr(Store, "async_save", fail_write)
+        assert not await writer.flush_confirmed()
     hass.set_state(CoreState.stopping)
     try:
         assert not await writer.flush_confirmed()

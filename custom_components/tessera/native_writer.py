@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from copy import deepcopy
 from itertools import chain, repeat
 from operator import is_
@@ -10,6 +11,7 @@ from typing import Any, cast
 from homeassistant.auth.models import Group
 from homeassistant.auth.permissions import PolicyType
 from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.util.json import load_json
 
@@ -153,7 +155,10 @@ class NativeWriter:
         store = auth_store._store
         payload = deepcopy(auth_store._data_to_save())
         expected = _auth_projection(payload)
-        await store.async_save(payload)
+        # HA 2027.1 raises write errors that older lines only log. Either way the
+        # comparison with the disk below decides.
+        with suppress(HomeAssistantError):
+            await store.async_save(payload)
         if _stopping(hass):
             return False
         # Use public attributes only: HA 2026.12 dropped private write options.

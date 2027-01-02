@@ -615,8 +615,14 @@ async def test_options_area_edit_reassigns_suspended_row_and_clears_last_stamp(s
     assert saved["staging"]["targets"]["area"] == {}
 
 
-async def test_unconfirmed_marker_migration_never_writes_native_auth(site, monkeypatch):
-    """A swallowed policy store error blocks apply before the first native write."""
+@pytest.mark.parametrize("method", ["_async_write_data", "async_save"])
+async def test_unconfirmed_marker_migration_never_writes_native_auth(
+    site, monkeypatch, method
+):
+    """A policy store error blocks apply before the first native write.
+
+    Patching ``async_save`` covers HA 2027.1, which raises the error to the caller.
+    """
     hass, entry, store, user = site
     data = await _setup(hass, entry)
     area = ar.async_get(hass).async_create("Legacy")
@@ -625,14 +631,16 @@ async def test_unconfirmed_marker_migration_never_writes_native_auth(site, monke
     await store.async_save_policy(stored)
     executed = AsyncMock()
     monkeypatch.setattr(NativeWriter, "execute", executed)
-    original = Store._async_write_data
+    original = getattr(Store, method)
 
     async def fail_policy_write(storage, payload):
-        if storage.key == "tessera.policy" and "targets" in payload["data"]["staging"]:
-            raise WriteError("simulated write failure")
+        if storage.key == "tessera.policy":
+            policy = payload["data"] if method == "_async_write_data" else payload
+            if "targets" in policy["staging"]:
+                raise WriteError("simulated write failure")
         await original(storage, payload)
 
-    monkeypatch.setattr(Store, "_async_write_data", fail_policy_write)
+    monkeypatch.setattr(Store, method, fail_policy_write)
     async with mutation_lock(hass):
         status = await data["controller"].set_mode("enforce")
 

@@ -6,6 +6,7 @@ import asyncio
 import json
 import weakref
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
@@ -509,7 +510,9 @@ class TesseraStore:
                 return False
             if await self._state_matches_disk(data):
                 return True
-            await self.async_save_state(data)
+            # HA 2027.1 raises write errors that older lines only log.
+            with suppress(HomeAssistantError):
+                await self.async_save_state(data)
             return await self._state_matches_disk(data)
 
     async def _state_matches_disk(self, data: TesseraStateData) -> bool:

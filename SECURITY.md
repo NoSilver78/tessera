@@ -89,7 +89,7 @@ Custom-Components. Ihr Zweck ist **Konflikt-Vermeidung**, kein Malware-Sandbox:
 ## Unterstützte Versionen
 
 Sicherheitskorrekturen erfolgen im aktuellen Entwicklungsstand. Tessera akzeptiert für
-`enforce` die Home-Assistant-Monatslinien **2026.7 bis 2026.12** einschließlich ihrer
+`enforce` die Home-Assistant-Monatslinien **2026.7 bis 2027.1** einschließlich ihrer
 Patchversionen. Zuletzt validiert wurde **2026.12.0**. Der Laufzeit-Guard prüft
 `SUPPORTED_HA_AUTH_FEATURES` und blockiert neue Enforce-Schreibvorgänge auf ungeprüften Linien.
 
