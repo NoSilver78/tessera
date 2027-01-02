@@ -15,7 +15,7 @@ Schutzschichten.
 
 1. **Code-Guard auf die validierten HA-Feature-Linien.** Der Auth-Schreibpfad prüft im Code gegen die
    Menge validierter HA-**Feature-Linien** `YEAR.MONTH` (derzeit **`2026.7`**, **`2026.8`**,
-   **`2026.9`**, **`2026.10`**, **`2026.11`** und **`2026.12`**, `SUPPORTED_HA_AUTH_FEATURES`; zuletzt validiertes Release `2026.12.0`). Jedes
+   **`2026.9`**, **`2026.10`**, **`2026.11`**, **`2026.12`** und **`2027.1`**, `SUPPORTED_HA_AUTH_FEATURES`; zuletzt validiertes Release `2026.12.0`). Jedes
    Patch innerhalb einer validierten Linie passiert; auf einem **nicht validierten Monats-Release** wird der
    Enforce-/Schreibpfad **fail-closed blockiert** (`compute_enforce_plan` liefert einen
    `blocked`-Plan). Bereits angewandte Rechte bleiben wirksam, der Status kann `stale` sein. HA liefert
@@ -93,6 +93,8 @@ Für **jedes** neue Home-Assistant-Release:
    homeassistant/auth/auth_store.py     # _groups, _store, async_get_groups, _data_to_save
    homeassistant/auth/models.py         # models.Group (id/name/policy/system_generated)
    homeassistant/auth/permissions/      # PolicyPermissions + entities-Policy-Shape
+   homeassistant/auth/__init__.py       # async_get_users, async_get_user, async_update_user
+   homeassistant/helpers/storage.py     # Store: Optionen, async_load, async_save samt Fehlerverhalten
    ```
 
    Ein reiner Versions-Bump ohne diesen Diff ist **kein** Validieren, sondern Raten.
@@ -145,9 +147,10 @@ nachvollziehbarer Diff gegen den zuvor validierten Tag.
 | `2026.10` | 2026.9.4 | `auth_store.py` byte-identisch; `models.Group` unverändert (`models.py` bekam nur PKCE-Felder am `AuthFlowContext` = Login-Flow, nicht das Gruppenmodell). `permissions/` tauschte `voluptuous` gegen `probatio` (HA ruft `install_as_voluptuous()` beim Import) — Schema-**Bibliothek** bei identischer Policy-Shape; HAs echtes `PolicyPermissions` gewährt weiterhin genau Tesseras allow-only-Policy | 2026-10-25 (v0.9.4) |
 | `2026.11` | 2026.10.4 | Gegen das Release **2026.11.1** wiederholt: `auth_store.py`, `models.py` und alle 9 Dateien in `permissions/` **byte-identisch**. `auth/__init__.py` geändert (Login-Flow, paralleles Provider-Init, `DuplicateCredentialsError`) — die drei von Tessera aufgerufenen `AuthManager`-Methoden `async_get_users`/`async_get_user`/`async_update_user` sind **unverändert**. Device-Registry stark umgebaut (`DeviceInfo` als Dataclass), die vom Resolver gelesenen Formen bleiben (Registry-Contract grün). Contract-Tests 17/17 + `mypy --strict` grün gegen 2026.11.1. Auslöser: Issue #71 | 2026-11-15 (v0.9.5) |
 | `2026.12` | 2026.11.1 → 2026.12.0b0 → **2026.12.0** | `models.py` und alle 9 Dateien in `permissions/` byte-identisch. Sechs Hunks in `auth_store.py` betreffen das Tracking für Long-Lived-Tokens mit verzögertem Speichern und Flush beim Stop. `_data_to_save()` bricht im neuen dreizeiligen Prolog den Timer ab. Serialisierung, `_groups`, `self._store` und `async_get_groups` bleiben unverändert. Gegen das Release **2026.12.0** wiederholt: `auth_store.py`, `models.py`, `auth/__init__.py`, alle 9 Dateien in `permissions/` und `helpers/device_registry.py` sind zwischen `2026.12.0b0` und `2026.12.0` **byte-identisch** (gleiche Blob-Hashes); Pin auf `2026.12.0`. **Nachtrag v0.10.0:** `helpers/storage.py` hat in 2026.12 `Store._private` und `Store._atomic_writes` entfernt; das Kontroll-Lesen nutzt seither nur öffentliche Attribute. Endtest auf einer echten Instanz mit 2026.12.3. | 2026-11-26 (Beta), 2026-12-03 (Release, v0.9.6) |
+| `2027.1` | 2026.12.4 → **2027.1.0b0** | `permissions/` byte-identisch. `models.py`: nur `repr=False` für Anmeldedaten und Tokens. `auth_store.py`: Widerruf nicht eingelöster Anmeldedaten und `owner` für den Store; `_groups`, `_data_to_save()` und `async_get_groups` unverändert. `auth/__init__.py`: nur die Prüfung neuer Anmeldedaten; die drei genutzten `AuthManager`-Methoden unverändert. **`helpers/storage.py` wirkt auf Tessera:** `Store.async_save()` wirft Schreibfehler, statt sie nur zu protokollieren; die bestätigenden Schreibwege behandeln seit v0.10.2 beides gleich. Die Auth-Datei trägt zusätzlich `owner`. Contract-Tests, `mypy --strict` und die volle Suite grün gegen `2027.1.0b0`. **Offen:** gegen das Release `2027.1.0` wiederholen, dann den Pin setzen. | 2027-01-02 (v0.10.2) |
 
 Belegt durch `tests/test_ha_auth_contract.py` gegen das jeweils installierte HA — der CI-Matrix-Job
-`HA auth contract` fährt jede dieser Linien (`2026.7.1`, `2026.8.1`, `2026.9.4`, `2026.10.4`, `2026.11.1`, `2026.12.0`).
+`HA auth contract` fährt jede dieser Linien (`2026.7.1`, `2026.8.1`, `2026.9.4`, `2026.10.4`, `2026.11.1`, `2026.12.0`, `2027.1.0b0`).
 
 > **Child-Devices (HA 2026.9+):** Ein Child-Device ohne eigene Area erbt die Area des
 > Eltern-Geräts. `resolver._device_area_by_id()` löst diese **effektive** Area auf — dieselbe Regel

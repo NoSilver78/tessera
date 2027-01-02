@@ -59,8 +59,25 @@ SUPPORTED_HA_AUTH_FEATURE = ".".join(SUPPORTED_HA_AUTH_VERSION.split(".")[:2])
 #   auth_store.py, models.py, auth/__init__.py, all of permissions/ and
 #   helpers/device_registry.py are byte-identical between 2026.12.0b0 and
 #   2026.12.0, so the beta validation carries over and the pin moves here.
+#   2026.12 → 2027.1: all of permissions/ byte-identical; models.py only hides
+#   secrets from repr (2026.12.4 → 2027.1.0b0, verified 2027-01-02).
+#   auth_store.py gained the revocation of unredeemed credentials and an owner
+#   for its Store; _groups, _data_to_save() and async_get_groups are unchanged,
+#   as are the AuthManager methods Tessera calls. helpers/storage.py changed in
+#   a way that reaches Tessera: Store.async_save() raises write errors it used
+#   to log, so the confirming writers treat both the same.
+#   2027.1 is listed explicitly after validation against the beta. The version
+#   pin follows when the 2027.1.0 release tag is available.
 SUPPORTED_HA_AUTH_FEATURES = frozenset(
-    {"2026.7", "2026.8", "2026.9", "2026.10", "2026.11", SUPPORTED_HA_AUTH_FEATURE}
+    {
+        "2026.7",
+        "2026.8",
+        "2026.9",
+        "2026.10",
+        "2026.11",
+        SUPPORTED_HA_AUTH_FEATURE,
+        "2027.1",
+    }
 )
 TESSERA_GROUP_PREFIX = "tessera:"
 GROUP_ID_ADMIN = "system-admin"

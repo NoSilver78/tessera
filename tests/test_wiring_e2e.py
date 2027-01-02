@@ -45,6 +45,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+from homeassistant.util.file import WriteError
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -667,11 +668,15 @@ async def test_rebind_recaptures_detached_account_after_external_revocation(
     assert not late.permissions.check_entity("light.unrelated", "control")
 
 
+@pytest.mark.parametrize("raises", [False, True], ids=["swallowed", "raised"])
 @pytest.mark.parametrize("file", ["tessera.state", "auth"])
 async def test_unconfirmed_store_write_prevents_effective_apply(
-    site, monkeypatch, file
+    site, monkeypatch, file, raises
 ):
-    """A swallowed snapshot or auth write cannot report confirmed enforce."""
+    """A failed snapshot or auth write cannot report confirmed enforce.
+
+    HA logs the write error up to 2026.12 and raises it from 2027.1.
+    """
     hass, entry, store, user, *_rest = site
     data = await _setup(hass, entry)
     assert await NativeWriter(hass).flush_confirmed()
@@ -681,6 +686,8 @@ async def test_unconfirmed_store_write_prevents_effective_apply(
     async def swallow(storage, contents):
         if storage.key == file:
             attempts.append(file)
+            if raises:
+                raise WriteError("simulated write failure")
             return
         await save(storage, contents)
 

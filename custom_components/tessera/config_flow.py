@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from homeassistant import config_entries, data_entry_flow
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.translation import async_get_translations
@@ -1427,7 +1428,7 @@ class TesseraOptionsFlow(config_entries.OptionsFlow):
                 except (MappingError, OSError):
                     raise SyncError("role_removed_mapping_failed") from None
                 self._request_directory()
-        except (ConfigSaveFailed, SyncError, OSError, RuntimeError):
+        except (HomeAssistantError, SyncError, OSError, RuntimeError):
             entry_data = self.hass.data.get(DOMAIN, {}).get(
                 self._config_entry.entry_id, {}
             )

@@ -1,7 +1,7 @@
 # Roadmap
 
 Dieses Dokument beschreibt **wohin Tessera will**, **wo es gerade steht** und **was noch zu tun
-ist**. Stand **30. Dezember 2026** (v0.10.1 · im HACS-Default-Store · HA-Linien 2026.7–2026.12
+ist**. Stand **2. Januar 2027** (v0.10.2 · im HACS-Default-Store · HA-Linien 2026.7–2027.1
 validiert).
 Es ist bewusst ehrlich — auch über offene Flanken (siehe ganz unten).
 
@@ -116,6 +116,8 @@ geführt — und seit E3.5 (Phase 3) im Setup-Pfad verdrahtet:
       Durststrecke nach dem Store-Eintritt ist damit vorbei; die **Breite** für einen Soak ist es
       noch nicht.
 - [x] HA **2026.12** validiert und v0.9.6 veröffentlicht.
+- [x] HA **2027.1** gegen die Beta `2027.1.0b0` validiert (v0.10.2). Offen: den Diff gegen das
+      stabile Release wiederholen und den Pin nachziehen.
 - [x] **Abnahme der neuen Wiederherstellung und Statusanzeige** (v0.10.0): Upgrade mit laufendem
       `enforce`, Abbruch während Apply und `off`, beschädigte Dateien und Entfernen auf echten
       Instanzen mit HA 2026.7.0 und 2026.12.3 geprüft.
